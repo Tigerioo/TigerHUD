@@ -79,6 +79,7 @@ local function makeEnv(opts)
     local bindingActions = {}
     for cmd, key in pairs(bindings) do bindingActions[key] = cmd end
 
+    local playerAuras = opts.playerAuras or {}
     local allFrames = {}
     local eventFrames = {}
     local hookRegistry = {}
@@ -340,7 +341,21 @@ local function makeEnv(opts)
     env.RegisterUnitWatch = function() end
     env.UnregisterUnitWatch = function() end
     env.hooksecurefunc = function(a, b, c)
-        if type(a) == "string" then hookRegistry[a] = b end
+        if type(a) == "string" and type(b) == "function" then
+            hookRegistry[a] = hookRegistry[a] or {}
+            table.insert(hookRegistry[a], b)
+            local orig = env[a]
+            env[a] = function(...)
+                if type(orig) == "function" then orig(...) end
+                b(...)
+            end
+        elseif type(a) == "table" and type(b) == "string" and type(c) == "function" then
+            local orig = a[b]
+            a[b] = function(...)
+                if type(orig) == "function" then orig(...) end
+                c(...)
+            end
+        end
     end
     env.ActionButtonDown = function() end
     env.ActionButtonUp = function() end
@@ -387,12 +402,14 @@ local function makeEnv(opts)
         GetSpellBookItemInfo = function(idx)
             local s = spellBook[idx]
             if not s then return nil end
-            return {itemType = 1, spellID = s.id, name = s.name, iconID = 100000 + s.id, isPassive = false, isOffSpec = false}
+            local offSpec = false
+            if s.nilOffSpec then offSpec = nil end
+            return {itemType = s.itemType or 1, spellID = s.id, name = s.name, iconID = 100000 + (s.id or 0), isPassive = s.isPassive == true, isOffSpec = offSpec}
         end,
     }
     env.C_UnitAuras = {
         GetAuraDataByIndex = function() return nil end,
-        GetPlayerAuraBySpellID = function() return nil end,
+        GetPlayerAuraBySpellID = function(id) return playerAuras[id] end,
     }
     env.C_Secrets = {ShouldAurasBeSecret = function() return inCombat end}
     env.GetNumTalentTabs = function() return 3 end
@@ -451,6 +468,7 @@ local function makeEnv(opts)
         removeNameplate = function(u) nameplates[u] = nil end,
         setNow = function(t) now = t end,
         getNow = function() return now end,
+        setPlayerAura = function(id, aura) playerAuras[id] = aura end,
     }
     return ctrl
 end
@@ -738,6 +756,293 @@ do
     c.addon.DB.SetHUDMode("monitorOnly")
     local dL = c.addon.getHUDAuraDockSpec("left")
     check(dL.y == 34, "Shaman monitorOnly reserves 30px topStripHeight + 4px gap for compact totem strip")
+
+    -- Verify Shaman clickThrough disables totem flyout handle mouse safely OOC
+    c.addon.DB.Set("hud", "clickThrough", true)
+    if c.env.TigerHUDFrame.totemFlyouts then
+        check(c.env.TigerHUDFrame.totemFlyouts[1].handle:IsMouseEnabled() == false, "clickThrough disables Shaman totem flyout mouse")
+    end
+    c.addon.DB.Set("hud", "clickThrough", false)
+end
+
+-- =========================================================================
+-- 6. TEST SUITE D: REGRESSION TESTS FOR ZONE 1/2 VISUALS, SWING BAR, COMBO POOL, NATIVEBRIDGE & LAYOUT
+-- =========================================================================
+do
+    local c = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[23881]=true, [1680]=true, [1240193]=true, [5308]=true, [1719]=true, [12292]=true, [6673]=true, [11597]=true, [6552]=true, [871]=true, [772]=true, [1160]=true, [78]=true, [845]=true, [2687]=true, [100]=true},
+        spellNames = {[23881]="嗜血", [1680]="旋风斩", [1240193]="猛击", [5308]="斩杀", [1719]="鲁莽", [12292]="横扫攻击", [6673]="战斗怒吼", [11597]="破甲攻击", [6552]="拳击", [871]="盾墙", [772]="撕裂", [1160]="挫志怒吼", [78]="英勇打击", [845]="顺劈斩", [2687]="血性狂暴", [100]="冲锋"},
+        spellBook = {
+            {id=99999, name="FlyoutPlaceholder", nilOffSpec=true},
+            {id=23881, name="嗜血"}, {id=1680, name="旋风斩"}, {id=1240193, name="猛击"},
+            {id=5308, name="斩杀"}, {id=1719, name="鲁莽"}, {id=12292, name="横扫攻击"},
+            {id=6673, name="战斗怒吼"}, {id=11597, name="破甲攻击"}, {id=6552, name="拳击"},
+            {id=871, name="盾墙"}, {id=772, name="撕裂"}, {id=1160, name="挫志怒吼"},
+            {id=78, name="英勇打击"}, {id=845, name="顺劈斩"}, {id=2687, name="血性狂暴"}, {id=100, name="冲锋"},
+        },
+        actions = {[1] = {"spell", 23881}},
+        targetExists = true, targetEnemy = true,
+    })
+    local ab1 = c.env.CreateFrame("Button", "ActionButton1", c.env.UIParent)
+    ab1:SetAttribute("action", 1)
+
+    c.fire("PLAYER_LOGIN")
+    c.fire("PLAYER_ENTERING_WORLD")
+
+    -- D1. ClassInfo.isSpellLearned resilience when spellbook contains nil isOffSpec entries + nil name
+    check(c.addon.ClassInfo.isSpellLearned(23881) == true, "ClassInfo.isSpellLearned resolves name and skips nil isOffSpec items")
+
+    -- D2. Zone 2 (TargetDebuffZone) MUST NOT double-scale or double-alpha, and syncTargetDebuffVisuals MUST NOT error
+    local hud = c.env.TigerHUDFrame
+    local z2 = c.addon.getTargetDebuffZoneFrame()
+    c.addon.DB.Set("hud", "scale", 1.25)
+    c.addon.DB.Set("hud", "visibilityMode", "fade")
+    c.addon.DB.Set("hud", "oocAlpha", 0.35)
+    local syncOK = pcall(c.addon.syncTargetDebuffVisuals, 1.25, 0.35)
+    check(syncOK == true, "syncTargetDebuffVisuals executes cleanly without calling undefined syncVisibility")
+    check(z2:GetScale() == 1, "Zone 2 child of HUD keeps local scale=1 (no scale^2 double scaling)")
+    check(z2:GetAlpha() == 1, "Zone 2 child of HUD keeps local alpha=1 with hostile target (no alpha^2 darkening)")
+    c.setTarget(false, false)
+    c.addon.syncTargetDebuffVisuals(1.25, 0.35)
+    check(z2:GetAlpha() == 0, "Zone 2 hides cleanly (alpha=0) when target cleared")
+    c.setTarget(true, true)
+    c.addon.DB.Set("hud", "visibilityMode", "always")
+    c.addon.DB.Set("hud", "scale", 1.0)
+
+    -- D3. Zone 1 setHUDZoneSlot multi-return bug fix + proc kind preserved in THUD1 codec + flatSkin in monitorOnly
+    local z1Ok, z1Reason = c.addon.setHUDZoneSlot("zone1", 1, 6673)
+    check(z1Ok == true and z1Reason == nil, "setHUDZoneSlot('zone1', ...) returns clean (true, nil), never '增益模块不可用'")
+    c.addon.setHUDZoneSlot("zone1", 2, 12292)
+    c.addon.toggleBuffWatchKind(12292)
+    check(c.addon.getBuffWatchKind(12292) == "proc", "toggleBuffWatchKind switches Zone 1 entry to proc")
+    local thudStr = c.addon.DB.ExportHUDString()
+    check(thudStr:find("z1k=", 1, true) ~= nil, "THUD1 export encodes z1k proc/maintain metadata")
+    c.addon.toggleBuffWatchKind(12292) -- flip back to maintain
+    check(c.addon.getBuffWatchKind(12292) == "maintain", "toggleBuffWatchKind flips back to maintain")
+    local impOk = c.addon.DB.ImportHUDString(thudStr)
+    check(impOk == true and c.addon.getBuffWatchKind(12292) == "proc", "THUD1 import restores Zone 1 proc kind accurately")
+
+    -- D4. Monitor-Only flatSkin on Zone 1 & Zone 2 + overflow clamp on 8+8 spells at 320px width
+    c.addon.DB.SetHUDMode("monitorOnly")
+    check(z2.tiles[1].flatBorder:IsShown() == true and z2.tiles[1].border:IsShown() == false, "Zone 2 uses crisp flat obsidian border in monitorOnly")
+    check(c.env.TigerHUDBuffMonitor.tiles[1].flatBorder:IsShown() == true, "Zone 1 uses crisp flat obsidian border in monitorOnly")
+
+    c.addon.importHUDZonesTable({
+        zone3 = {23881, 1680, 1240193, 5308, 78, 845, 772, 1160},
+        zone4 = {1719, 12292, 6673, 11597, 2687, 100, 6552, 871},
+    })
+    c.addon.DB.Set("hud", "monitorWidth", 320)
+    local firstX = hud.zoneSlots.zone3[1].button._points[1].x
+    local lastBtn = hud.zoneSlots.zone4[8].button
+    local lastRight = lastBtn._points[1].x + lastBtn:GetWidth()
+    check(firstX >= 0 and lastRight <= 320, "computeMonitorRowLayout clamps 8+8 tiles strictly inside 320px column (got " .. firstX .. ".." .. lastRight .. ")")
+
+    -- D5. SwingTimer linear bar resets cleanly on combat exit in monitorOnly (never freezes!)
+    c.setCombat(true)
+    c.fire("PLAYER_REGEN_DISABLED")
+    c.fire("PLAYER_ENTER_COMBAT")
+    c.tick(0.5)
+    check(hud.compactSwing.mainBar:GetValue() > 0, "Linear swing bar progresses during melee combat")
+    c.setCombat(false)
+    c.fire("PLAYER_LEAVE_COMBAT")
+    c.fire("PLAYER_REGEN_ENABLED")
+    c.tick(0.1)
+    check(hud.compactSwing.mainBar:GetValue() == 0, "Linear swing bar resets to 0 after leaving combat")
+    check(hud.compactSwing.spark:IsShown() == false, "Linear swing bar hides spark after leaving combat")
+    check(hud.compactSwing.timeText:IsShown() == false, "Linear swing bar hides countdown text after leaving combat")
+
+    -- D6. NativeBridge restores Blizzard PlayerCastingBarFrame when showCastbars is unchecked in fullBronze
+    c.addon.DB.SetHUDMode("fullBronze")
+    c.addon.DB.Set("hud", "hideNativeFrames", true)
+    check(c.env.PlayerCastingBarFrame.showCastbar == false, "NativeBridge hides Blizzard castbar when fullBronze + hideNativeFrames + showCastbars")
+    c.addon.DB.Set("hud", "showCastbars", false)
+    check(c.env.PlayerCastingBarFrame.showCastbar == true, "NativeBridge restores Blizzard castbar when user disables TigerHUD self-drawn castbars")
+    c.addon.DB.Set("hud", "showCastbars", true)
+    c.addon.DB.Set("hud", "hideNativeFrames", false)
+
+    -- D7. /thud off hides docked BuffMonitor cleanly and restores on re-enable
+    c.addon.DB.SetHUDMode("off")
+    check(not c.env.TigerHUDBuffMonitor:IsShown(), "Docked BuffMonitor hides cleanly when HUD mode is set to 'off'")
+    c.addon.DB.SetHUDMode("monitorOnly")
+    check(c.env.TigerHUDBuffMonitor:IsShown(), "Docked BuffMonitor shows again when HUD re-enabled")
+
+    -- D8. LayoutEdit entering combat immediately hides HUD & BuffMonitor drag handles
+    c.addon.LayoutEdit.SetEditing(true)
+    check(hud.handle:IsShown() and c.env.TigerHUDBuffMonitor.handle:IsShown(), "LayoutEdit shows both HUD and BuffMonitor drag handles")
+    c.setCombat(true)
+    c.fire("PLAYER_REGEN_DISABLED")
+    check(not hud.handle:IsShown() and not c.env.TigerHUDBuffMonitor.handle:IsShown(), "Entering combat immediately hides drag handles")
+    c.setCombat(false)
+    c.fire("PLAYER_REGEN_ENABLED")
+
+    -- D9. RotationAdvisor ActionButtonDown Safe.call2 intent backup catches Secret combat casts
+    c.setCombat(true)
+    c.fire("PLAYER_REGEN_DISABLED")
+    c.env.ActionButtonDown(1) -- Bloodthirst (23881)
+    c.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-1", c.secret)
+    c.tick(0.25)
+    local stIntent = c.addon.getRotationState()
+    check(stIntent.recommendedID ~= 23881, "ActionButtonDown intent backup records shadow CD when UNIT_SPELLCAST_SUCCEEDED spellID is Secret")
+    check(type(stIntent.aplSource) == "string" and stIntent.aplSource:find("wowsims/forever", 1, true) ~= nil, "getRotationState exposes aplSource with WoWSims provenance")
+    c.setCombat(false)
+    c.fire("PLAYER_REGEN_ENABLED")
+    -- D10. Tab 2 RotationSwingPage displays WoWSims aplSource (not 'auto') + Tab 1 spellbook pagination (>8 spells)
+    c.addon.Shell.Open("rot")
+    local rotPage = c.env.TigerHUDMainFrame.viewport._children[1]
+    check(rotPage and rotPage.rotSourceLabel and rotPage.rotSourceLabel:GetText():find("wowsims/forever", 1, true) ~= nil,
+        "Tab 2 displays WoWSims aplSource provenance instead of 'auto'")
+    c.addon.Shell.Open("zones")
+    local zonesPage = c.env.TigerHUDMainFrame.viewport._children[2]
+    check(zonesPage and zonesPage.pageLabel and zonesPage.pageLabel:GetText() == "1/2",
+        "Tab 1 paginates 16 learned spells cleanly across 2 pages (8 per page)")
+    zonesPage.nextPageBtn:Click()
+    check(zonesPage.pageLabel:GetText() == "2/2", "Tab 1 next-page button advances to page 2/2")
+
+    -- D11. Scale-invariant drag persistence (scaled HUD at 1.25 stays pinned to screen center)
+    c.addon.DB.Set("hud", "scale", 1.25)
+    c.addon.LayoutEdit.SetEditing(true)
+    hud.handle._scripts.OnDragStart()
+    hud.handle._scripts.OnDragStop()
+    local savedX = c.env.TigerHUDAccountDB.hud.characters["Player-1234-0000ABCD"].x
+    local savedY = c.env.TigerHUDAccountDB.hud.characters["Player-1234-0000ABCD"].y
+    -- Mock GetCenter returns (960, 340) for both frame & UIParent -> at scale 1.25: (960*1.25-960, 340*1.25-340) = (240, 85)
+    check(math.abs(savedX - 240) < 0.01 and math.abs(savedY - 85) < 0.01,
+        "finishDrag saves scale-invariant UIParent-space offsets (got " .. tostring(savedX) .. "," .. tostring(savedY) .. ")")
+    c.addon.LayoutEdit.SetEditing(false)
+    c.addon.resetHUDPosition()
+    c.addon.DB.Set("hud", "scale", 1.0)
+end
+
+-- =========================================================================
+-- 7. TEST SUITE E: ROTATION ADVISOR PROC GATING, EXCLUSIVE BUFFS, RAID BUFFS & COMBO POOLING
+-- =========================================================================
+do
+    -- E1. Fire Mage: Raid Arcane Brilliance (23028) satisfies Arcane Intellect (1459) OOC + Pyroblast overlay-only in combat
+    local fm = makeEnv({
+        class = "MAGE",
+        talents = {0, 41, 10},
+        learned = {[1459]=true, [6117]=true, [11366]=true, [2136]=true, [2948]=true, [133]=true},
+        spellNames = {[1459]="奥术智慧", [6117]="魔甲术", [11366]="炎爆术", [2136]="火焰冲击", [2948]="灼烧", [133]="火球术"},
+        playerAuras = {
+            [23028] = {spellId = 23028, duration = 3600, expirationTime = 4600}, -- Arcane Brilliance (raid buff family!)
+            [6117]  = {spellId = 6117,  duration = 1800, expirationTime = 2800}, -- Mage Armor
+        },
+        targetExists = true, targetEnemy = true,
+    })
+    fm.fire("PLAYER_LOGIN")
+    fm.fire("PLAYER_ENTERING_WORLD")
+    fm.addon.DB.Set("hud", "rotationOnlyOnHUD", false) -- evaluate global APL directly!
+    -- OOC check (aurasAreReadable() == true): Arcane Brilliance + Mage Armor active -> MUST NOT nag for AI (1459) or Mage Armor (6117)!
+    local oocChosen = fm.addon.RotationAdvisor.Evaluate()
+    check(oocChosen == nil or (oocChosen.id ~= 1459 and oocChosen.id ~= 6117),
+        "OOC raid Arcane Brilliance (23028) satisfies Arcane Intellect (1459) via rank family")
+    -- Now remove Arcane Brilliance -> OOC MUST recommend Arcane Intellect (1459)!
+    fm.setPlayerAura(23028, nil)
+    local oocMissing = fm.addon.RotationAdvisor.Evaluate()
+    check(oocMissing ~= nil and oocMissing.id == 1459, "OOC recommends Arcane Intellect when raid buff is absent")
+    fm.setPlayerAura(23028, {spellId = 23028, duration = 3600, expirationTime = 4600})
+    fm.addon.RotationAdvisor.Evaluate() -- syncs shadowSelfBuff before combat
+
+    -- Combat check: Pyroblast MUST NOT fire without Hot Streak overlay, MUST fire with overlay
+    fm.setCombat(true)
+    fm.fire("PLAYER_REGEN_DISABLED")
+    fm.tick(0.25)
+    local stNoProc = fm.addon.getRotationState()
+    check(stNoProc.recommendedID == 2136, "Fire Mage recommends Fire Blast (2136), NOT Pyroblast, without Hot Streak proc (got " .. tostring(stNoProc.recommendedID) .. ")")
+
+    fm.fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 11366)
+    fm.tick(0.25)
+    local stWithProc = fm.addon.getRotationState()
+    check(stWithProc.recommendedID == 11366, "Fire Mage immediately recommends Pyroblast when overlay glow triggers")
+
+    -- Verify Frost Mage Zone 4/5 preset ID collision fixed (12472 Cold Snap in Z4, 11958 Ice Block in Z5)
+    local frostPreset = fm.addon.TalentSpecs.PRESETS.MAGE.frost
+    check(frostPreset.zone4[1].id == 12472 and frostPreset.zone4[1].en == "Cold Snap", "Frost Mage Zone 4 has Cold Snap (12472)")
+    check(frostPreset.zone5[1].id == 11958 and frostPreset.zone5[1].en == "Ice Block", "Frost Mage Zone 5 has Ice Block (11958)")
+
+    -- E2. Retribution Paladin: Seal of Command + Seal of Righteousness MUST NOT ping-pong (BOTH OOC real aura AND in-combat shadow ledger!)
+    local ret = makeEnv({
+        class = "PALADIN",
+        talents = {0, 0, 51},
+        learned = {[19740]=true, [20375]=true, [21084]=true, [20271]=true, [679]=true, [407632]=true},
+        spellNames = {[19740]="力量祝福", [20375]="命令圣印", [21084]="正义圣印", [20271]="审判", [679]="神圣打击", [407632]="正义之锤"},
+        playerAuras = {
+            [25782] = {spellId = 25782, duration = 900, expirationTime = 1900}, -- Greater Blessing of Might
+            [20375] = {spellId = 20375, duration = 30,  expirationTime = 1030}, -- Seal of Command active
+        },
+        targetExists = true, targetEnemy = true,
+    })
+    ret.fire("PLAYER_LOGIN")
+    ret.fire("PLAYER_ENTERING_WORLD")
+    ret.addon.DB.Set("hud", "rotationOnlyOnHUD", false)
+    -- OOC real-aura check: Greater BoM + Seal of Command active -> MUST NOT ping-pong to Seal of Righteousness (21084)!
+    local retOOC = ret.addon.RotationAdvisor.Evaluate()
+    check(retOOC == nil or (retOOC.id ~= 19740 and retOOC.id ~= 20375 and retOOC.id ~= 21084),
+        "OOC Ret Paladin with Seal of Command active does NOT ping-pong to Seal of Righteousness")
+    -- In-combat shadow-ledger check: cast Seal of Command (20375) in combat -> MUST proceed to Judgement (20271), NEVER ping-pong to 21084!
+    ret.setCombat(true)
+    ret.fire("PLAYER_REGEN_DISABLED")
+    ret.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c-seal", 20375)
+    ret.tick(0.25)
+    local stRet = ret.addon.getRotationState()
+    check(stRet.recommendedID == 20271, "Combat Ret Paladin shadow ledger with Seal of Command recommends Judgement (20271), NOT Seal of Righteousness (got " .. tostring(stRet.recommendedID) .. ")")
+
+    -- E3. Elemental Shaman: Water Shield + Lightning Shield MUST NOT ping-pong (BOTH OOC real aura AND in-combat shadow ledger!)
+    local ele = makeEnv({
+        class = "SHAMAN",
+        talents = {41, 0, 10},
+        learned = {[408510]=true, [324]=true, [421]=true, [403]=true},
+        spellNames = {[408510]="水之护盾", [324]="闪电之盾", [421]="闪电链", [403]="闪电箭"},
+        spellBook = {
+            {id=408510, name="水之护盾"}, {id=324, name="闪电之盾"},
+            {id=421, name="闪电链"}, {id=403, name="闪电箭"},
+        },
+        playerAuras = {
+            [408510] = {spellId = 408510, duration = 600, expirationTime = 1600}, -- Water Shield active
+        },
+        targetExists = true, targetEnemy = true,
+    })
+    ele.fire("PLAYER_LOGIN")
+    ele.fire("PLAYER_ENTERING_WORLD")
+    ele.addon.DB.Set("hud", "rotationOnlyOnHUD", false)
+    local eleOOC = ele.addon.RotationAdvisor.Evaluate()
+    check(eleOOC == nil or (eleOOC.id ~= 408510 and eleOOC.id ~= 324),
+        "OOC Elemental Shaman with Water Shield active does NOT ping-pong to Lightning Shield")
+    ele.setCombat(true)
+    ele.fire("PLAYER_REGEN_DISABLED")
+    ele.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c-ws", 408510)
+    ele.tick(0.25)
+    local stEle = ele.addon.getRotationState()
+    check(stEle.recommendedID == 421, "Combat Elemental Shaman shadow ledger with Water Shield recommends Chain Lightning (421), NOT Lightning Shield (got " .. tostring(stEle.recommendedID) .. ")")
+
+    -- E4. Rogue ComboPoints frame pooling (zero frame leak across monitorWidth slider drags) + Keybind ':Keybind' & punctuation
+    local rog = makeEnv({
+        class = "ROGUE",
+        talents = {15, 36, 0},
+        loadedAddons = {ElvUI = true},
+        learned = {[1752]=true, [2098]=true},
+        spellNames = {[1752]="邪恶攻击", [2098]="刺骨"},
+        actions = {[13] = {"spell", 1752}},
+        bindings = {["CLICK ElvUI_Bar2Button1:Keybind"] = "SHIFT-`"},
+        targetExists = true, targetEnemy = true, combo = 3,
+    })
+    local elvBar2Btn1 = rog.env.CreateFrame("Button", "ElvUI_Bar2Button1", rog.env.UIParent)
+    elvBar2Btn1._state_action = 13
+    rog.fire("PLAYER_LOGIN")
+    rog.fire("PLAYER_ENTERING_WORLD")
+    rog.tick(0.30)
+    local initChildren = #rog.env.TigerHUDFrame.compactCombo._children
+    for _, w in ipairs({320, 344, 376, 408, 440, 376}) do
+        rog.addon.DB.Set("hud", "monitorWidth", w)
+    end
+    check(#rog.env.TigerHUDFrame.compactCombo._children == initChildren, "ComboPoints reuses pooled frames with zero leak across width drags (" .. initChildren .. " children)")
+    local foundBacktick = false
+    for _, slot in ipairs(rog.env.TigerHUDFrame.slots) do
+        if slot.spellID == 1752 and slot.hotkey:GetText() == "s-`" then foundBacktick = true end
+    end
+    check(foundBacktick, "KeyBindings v2 supports ElvUI Bar2 :Keybind action and formats 'SHIFT-`' as 's-`'")
 end
 
 -- =========================================================================
