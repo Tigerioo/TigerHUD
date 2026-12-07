@@ -20,46 +20,7 @@ local attachedHUD
 local unlocked = false
 local dragging = false
 local observedAuraIDs = {}
-local durationFormatter
-
-local function getDurationFormatter()
-    if durationFormatter ~= nil then return durationFormatter or nil end
-    durationFormatter = false
-    if not C_StringUtil or type(C_StringUtil.CreateNumericRuleFormatter) ~= "function" then return nil end
-    local rounding = Enum and Enum.NumericRuleFormatRounding or {}
-    local function tryRules(rules, expect600)
-        local ok, formatter = pcall(C_StringUtil.CreateNumericRuleFormatter)
-        if not ok or not formatter then return nil end
-        if not pcall(formatter.SetBreakpoints, formatter, rules) then return nil end
-        local ok180, s180 = pcall(formatter.FormatNumber, formatter, 180)
-        if not (ok180 and s180 == "3:00") then return nil end
-        if expect600 ~= nil then
-            local ok600, s600 = pcall(formatter.FormatNumber, formatter, 600)
-            if not (ok600 and s600 == expect600) then return nil end
-        end
-        return formatter
-    end
-    local extended = tryRules({
-        {threshold = 0, format = ""},
-        {threshold = 0.000001, step = 1, rounding = rounding.Up or 1, format = "%d"},
-        {threshold = 60, step = 1, rounding = rounding.Up or 1, format = "%d:%02d",
-            components = {{div = 60, step = 1, rounding = rounding.Down or 2},
-                {mod = 60, step = 1, rounding = rounding.Down or 2}}},
-        {threshold = 180.000001, step = 60, rounding = rounding.Up or 1, format = "%dm",
-            components = {{div = 60, step = 1, rounding = rounding.Up or 1}}},
-        {threshold = 3600.000001, step = 3600, rounding = rounding.Up or 1, format = "%dh",
-            components = {{div = 3600, step = 1, rounding = rounding.Up or 1}}},
-    }, "10m")
-    durationFormatter = extended or tryRules({
-        {threshold = 0, format = ""},
-        {threshold = 0.000001, step = 1, rounding = rounding.Up or 1, format = "%d"},
-        {threshold = 60, step = 1, rounding = rounding.Up or 1, format = "%d:%02d",
-            components = {{div = 60, step = 1, rounding = rounding.Down or 2},
-                {mod = 60, step = 1, rounding = rounding.Down or 2}}},
-        {threshold = 180.000001, format = ""},
-    }, "") or false
-    return durationFormatter or nil
-end
+local getDurationFormatter = Safe.getDurationFormatter
 
 local function characterKey()
     local guid = Safe.playerGUID()
@@ -71,8 +32,8 @@ local function watchData(create)
     local guid, err = characterKey()
     if not guid then return nil, err end
     local db = DB.GetAccount()
-    if type(db.buffWatch) ~= "table" then db.buffWatch = {version = 2, characters = {}} end
     if type(db) ~= "table" then return nil, "角色数据暂不可用" end
+    if type(db.buffWatch) ~= "table" then db.buffWatch = {version = 2, characters = {}} end
     local root = db.buffWatch
     if root == nil and not create then return {} end
     if type(root) ~= "table" or root.version ~= 2 or type(root.characters) ~= "table" then
@@ -99,8 +60,12 @@ local function kindOf(list, id)
     return "maintain"
 end
 
+local function isDetachedStandalone(list)
+    return type(list) == "table" and Safe.finite(list.x) and Safe.finite(list.y)
+end
+
 local function isDockedToBronze(list)
-    if type(list) == "table" and Safe.finite(list.x) and Safe.finite(list.y) then
+    if isDetachedStandalone(list) then
         return false
     end
     return attachedHUD ~= nil and attachedHUD.player ~= nil and attachedHUD:IsShown() == true
@@ -238,6 +203,13 @@ local function nativeSlot(tile, id, name, aura, kind)
                     tile.nativeBorder:SetVertexColor(0.95, 0.88, 0.72, 1)
                 end
             end
+            if tile.nativeFlatInner then
+                if kind == "proc" then
+                    tile.nativeFlatInner:SetColorTexture(1, 0.86, 0.30, 0.95)
+                else
+                    tile.nativeFlatInner:SetColorTexture(0.75, 0.62, 0.34, 0.85)
+                end
+            end
             return true
         end
         pcall(tile.nativeContainer.Hide, tile.nativeContainer)
@@ -272,6 +244,18 @@ local function nativeSlot(tile, id, name, aura, kind)
                 local bg = frame:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
                 bg:SetColorTexture(0.06, 0.05, 0.04, 1)
+                local flatBorder = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+                flatBorder:SetAllPoints()
+                flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96)
+                flatBorder:Hide()
+                local flatInner = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
+                flatInner:SetPoint("TOPLEFT", 1, -1); flatInner:SetPoint("BOTTOMRIGHT", -1, 1)
+                if kind == "proc" then
+                    flatInner:SetColorTexture(1, 0.86, 0.30, 0.95)
+                else
+                    flatInner:SetColorTexture(0.75, 0.62, 0.34, 0.85)
+                end
+                flatInner:Hide()
                 local image = frame:CreateTexture(nil, "ARTWORK")
                 image:SetPoint("TOPLEFT", 2, -2); image:SetPoint("BOTTOMRIGHT", -2, 2)
                 image:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -284,7 +268,7 @@ local function nativeSlot(tile, id, name, aura, kind)
                 else
                     border:SetVertexColor(0.95, 0.88, 0.72, 1)
                 end
-                tile.nativeBorder = border
+                tile.nativeBorder, tile.nativeFlatBorder, tile.nativeFlatInner = border, flatBorder, flatInner
                 local cooldown = CreateFrame("Cooldown", nil, frame, "CooldownFrameTemplate")
                 cooldown:SetAllPoints(image); cooldown:EnableMouse(false)
                 if type(cooldown.SetDrawSwipe) == "function" then cooldown:SetDrawSwipe(false) end
@@ -444,12 +428,40 @@ local function layoutVisibleTiles(visibleCount, docked)
     end
 end
 
+local function applyBuffTileSkin(tile, flatSkin, showBorder)
+    if not tile then return end
+    tile.flatSkin = flatSkin == true
+    local visibleBorder = showBorder ~= false
+    if tile.flatBorder and tile.flatInner then
+        tile.flatBorder:SetShown(tile.flatSkin and visibleBorder)
+        tile.flatInner:SetShown(tile.flatSkin and visibleBorder)
+    end
+    if tile.border then tile.border:SetShown((not tile.flatSkin) and visibleBorder) end
+    if tile.nativeBorder and tile.nativeFlatBorder and tile.nativeFlatInner then
+        tile.nativeBorder:SetShown(not tile.flatSkin)
+        tile.nativeFlatBorder:SetShown(tile.flatSkin)
+        tile.nativeFlatInner:SetShown(tile.flatSkin)
+    end
+end
+
+local function setBuffTileAccent(tile, r, g, b, a)
+    if tile.border then tile.border:SetVertexColor(r, g, b, a or 1) end
+    if tile.flatInner then tile.flatInner:SetColorTexture(r, g, b, a or 0.9) end
+end
+
 local function refresh()
     if not monitor then return end
     local list = watchData(false)
+    local hudOff = DB and DB.GetHUDMode() == "off"
+    if hudOff and not isDetachedStandalone(list) then
+        monitor:Hide()
+        return
+    end
+    monitor:Show()
     local isEnabled = not list or list.enabled ~= false
     local always = list and list.displayMode ~= "missing"
     local docked = isDockedToBronze(list)
+    local flatSkin = docked and (getDockSpec().flatSkin == true) or false
     local filterLearned = docked and DB.Get("hud", "zoneAutoFilterLearned", true) == true
     local idx = filterLearned and toolbox.TalentSpecs and toolbox.TalentSpecs.BuildSpellIndex()
     local hasBook = idx and (next(idx.byID) ~= nil or next(idx.byName) ~= nil)
@@ -489,7 +501,7 @@ local function refresh()
                             if kind == "proc" then
                                 -- Transparent Layer 0: completely invisible when proc is inactive!
                                 tile.icon:Hide()
-                                tile.border:Hide()
+                                applyBuffTileSkin(tile, flatSkin, false)
                                 tile.status:SetText("")
                                 tile.wantMissingCue = false
                                 tile.missingLabel:SetText("")
@@ -499,8 +511,8 @@ local function refresh()
                                 tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
                                 tile.icon:SetDesaturated(true)
                                 tile.icon:SetAlpha(0.78)
-                                tile.border:Show()
-                                tile.border:SetVertexColor(0.95, 0.34, 0.22, 0.92)
+                                applyBuffTileSkin(tile, flatSkin, true)
+                                setBuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
                                 tile.status:SetText("")
                                 tile.wantMissingCue = true
                                 tile.missingLabel:SetText("补")
@@ -517,7 +529,7 @@ local function refresh()
                         if kind == "proc" and state ~= true then
                             -- Proc inactive in fallback mode: keep invisible
                             tile.icon:Hide()
-                            tile.border:Hide()
+                            applyBuffTileSkin(tile, flatSkin, false)
                             tile.status:SetText("")
                             tile.wantMissingCue = false
                             tile.missingLabel:SetText("")
@@ -527,11 +539,11 @@ local function refresh()
                         else
                             tile.icon:Show()
                             tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                            tile.border:Show()
+                            applyBuffTileSkin(tile, flatSkin, true)
                             if state == false then
                                 tile.icon:SetDesaturated(true)
                                 tile.icon:SetAlpha(0.78)
-                                tile.border:SetVertexColor(1, 0.25, 0.16, 1)
+                                setBuffTileAccent(tile, 1, 0.25, 0.16, 1)
                                 tile.status:SetText("")
                                 tile.wantMissingCue = true
                                 tile.missingLabel:SetText("补")
@@ -541,9 +553,9 @@ local function refresh()
                                 tile.icon:SetDesaturated(false)
                                 tile.icon:SetAlpha(1)
                                 if kind == "proc" then
-                                    tile.border:SetVertexColor(1, 0.86, 0.30, 1)
+                                    setBuffTileAccent(tile, 1, 0.86, 0.30, 1)
                                 else
-                                    tile.border:SetVertexColor(1, 1, 1, 1)
+                                    setBuffTileAccent(tile, 0.88, 0.78, 0.56, 1)
                                 end
                                 local stacks = Safe.field(aura, "applications")
                                 tile.status:SetText(Safe.finite(stacks) and stacks >= 1 and tostring(stacks) or "")
@@ -555,7 +567,7 @@ local function refresh()
                             else
                                 tile.icon:SetDesaturated(false)
                                 tile.icon:SetAlpha(1)
-                                tile.border:SetVertexColor(0.55, 0.55, 0.55, 1)
+                                setBuffTileAccent(tile, 0.55, 0.55, 0.55, 1)
                                 tile.status:SetText("")
                                 tile.wantMissingCue = false
                                 tile.missingLabel:SetText("?")
@@ -594,9 +606,11 @@ local function finishDrag()
     dragging = false
     local x, y = monitor:GetCenter()
     local px, py = UIParent:GetCenter()
+    local s = Safe.call(monitor.GetScale, monitor)
+    if not Safe.finite(s) or s <= 0 then s = 1 end
     if Safe.finite(x) and Safe.finite(y) and Safe.finite(px) and Safe.finite(py) then
         local list = watchData(true)
-        if list then list.x, list.y = x - px, y - py end
+        if list then list.x, list.y = x * s - px, y * s - py end
     end
 end
 
@@ -633,6 +647,14 @@ local function ensureMonitor()
         local tile = CreateFrame("Frame", nil, frame)
         tile:SetSize(STANDALONE_SIZE, STANDALONE_SIZE)
         tile:SetPoint("LEFT", frame, "LEFT", (index - 1) * 46, 0)
+        local flatBorder = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
+        flatBorder:SetAllPoints()
+        flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96)
+        flatBorder:Hide()
+        local flatInner = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
+        flatInner:SetPoint("TOPLEFT", 1, -1); flatInner:SetPoint("BOTTOMRIGHT", -1, 1)
+        flatInner:SetColorTexture(0.95, 0.34, 0.22, 0.92)
+        flatInner:Hide()
         local icon = tile:CreateTexture(nil, "ARTWORK")
         icon:SetPoint("TOPLEFT", 2, -2); icon:SetPoint("BOTTOMRIGHT", -2, 2)
         icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -654,7 +676,8 @@ local function ensureMonitor()
         local time = tile:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         time:SetPoint("BOTTOM", tile, "TOP", 0, 2)
         time:SetShadowColor(0, 0, 0, 1); time:SetShadowOffset(1, -1)
-        tile.icon, tile.border, tile.status, tile.missingBg, tile.missingLabel, tile.time = icon, border, status, missingBg, missingLabel, time
+        tile.icon, tile.border, tile.flatBorder, tile.flatInner = icon, border, flatBorder, flatInner
+        tile.status, tile.missingBg, tile.missingLabel, tile.time = status, missingBg, missingLabel, time
         local ok, cd = pcall(CreateFrame, "Cooldown", nil, tile, "CooldownFrameTemplate")
         if ok and cd then
             cd:SetAllPoints(icon); cd:EnableMouse(false)
@@ -731,6 +754,7 @@ function toolbox.getBuffWatchKind(id)
 end
 
 function toolbox.addBuffWatchWithKind(id, kind)
+    if Safe.inCombat() then return false, "战斗中无法修改增益列表" end
     if not Safe.validID(id) then return false, "法术 ID 无效" end
     if not ClassInfo.spellInfo(id) then return false, "未找到法术，请确认 ID" end
     local list, err = watchData(true)
@@ -758,6 +782,7 @@ function toolbox.addBuffWatch(id)
 end
 
 function toolbox.removeBuffWatch(id)
+    if Safe.inCombat() then return false, "战斗中无法修改增益列表" end
     if not Safe.validID(id) then return false, "法术 ID 无效" end
     local list, err = watchData(false)
     if not list then return false, err end
@@ -771,6 +796,65 @@ function toolbox.removeBuffWatch(id)
         end
     end
     return false, "未找到监控项"
+end
+
+function toolbox.setBuffWatchSlot(index, id)
+    if Safe.inCombat() then return false, "战斗中无法修改增益列表" end
+    if not Safe.finite(index) or index ~= math.floor(index) or index < 1 or index > MAX_WATCH then
+        return false, "槽位无效"
+    end
+    local list, err = watchData(true)
+    if not list then return false, err end
+    if type(list.kinds) ~= "table" then list.kinds = {} end
+    if id == nil then
+        if index <= #list then
+            local oldID = list[index]
+            table.remove(list, index)
+            if oldID then list.kinds[oldID] = nil end
+        end
+        ensureMonitor()
+        refresh()
+        Events.Emit("BUFF_MONITOR_CHANGED")
+        return true
+    end
+    if not Safe.validID(id) or not ClassInfo.spellInfo(id) then return false, "法术 ID 无效" end
+    for i, existing in ipairs(list) do
+        if existing == id then
+            if i == index then return true end
+            table.remove(list, i)
+            if i < index then index = index - 1 end
+            break
+        end
+    end
+    if index <= #list then
+        local oldID = list[index]
+        local oldKind = oldID and list.kinds[oldID] or "maintain"
+        if oldID then list.kinds[oldID] = nil end
+        list[index] = id
+        list.kinds[id] = list.kinds[id] or oldKind
+    else
+        if #list >= MAX_WATCH then return false, "最多监控 " .. MAX_WATCH .. " 个增益" end
+        list[#list + 1] = id
+        list.kinds[id] = list.kinds[id] or "maintain"
+    end
+    ensureMonitor()
+    refresh()
+    Events.Emit("BUFF_MONITOR_CHANGED")
+    return true
+end
+
+function toolbox.toggleBuffWatchKind(id)
+    if Safe.inCombat() then return false, "战斗中无法修改增益类型" end
+    if not Safe.validID(id) then return false, "法术 ID 无效" end
+    local list, err = watchData(true)
+    if not list then return false, err end
+    if type(list.kinds) ~= "table" then list.kinds = {} end
+    local nextKind = (kindOf(list, id) == "proc") and "maintain" or "proc"
+    list.kinds[id] = nextKind
+    ensureMonitor()
+    refresh()
+    Events.Emit("BUFF_MONITOR_CHANGED")
+    return true, nextKind == "proc" and "已切换为「触发弹窗」模式" or "已切换为「常驻缺失提醒(补)」模式"
 end
 
 function toolbox.setBuffWatchFromPreset(entries, preserveExisting)
@@ -866,6 +950,13 @@ local function onAuraEvent(event, unit)
         applyAnchor()
         refresh()
         return
+    end
+    if event == "PLAYER_REGEN_DISABLED" then
+        if dragging then pcall(finishDrag) end
+        if unlocked then
+            unlocked = false
+            if monitor and monitor.handle then monitor.handle:Hide() end
+        end
     end
     if event == "UNIT_AURA" and (not Safe.readable(unit) or unit ~= "player") then return end
     refresh()

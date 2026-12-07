@@ -20,8 +20,8 @@ local MELEE_RESET_SPELLS = {
     [11565] = true, [11566] = true, [11567] = true, [25286] = true,
     -- Cleave (Ranks 1-5)
     [845] = true, [7369] = true, [11608] = true, [11609] = true, [20569] = true,
-    -- Slam (Ranks 1-4)
-    [1464] = true, [8820] = true, [11604] = true, [11605] = true,
+    -- Slam (Ranks 1-4 + Forever Rank 1)
+    [1240193] = true, [1464] = true, [8820] = true, [11604] = true, [11605] = true,
     -- Maul (Ranks 1-7)
     [6807] = true, [6808] = true, [6809] = true, [8972] = true, [9745] = true, [9880] = true, [9881] = true,
     -- Raptor Strike (Ranks 1-8)
@@ -48,7 +48,7 @@ local RANGED_SWING_NAMES = {
     ["射击"]     = true, ["Shoot"]     = true,
 }
 
-local SLAM_SPELLS = {[1464] = true, [8820] = true, [11604] = true, [11605] = true}
+local SLAM_SPELLS = {[1240193] = true, [1464] = true, [8820] = true, [11604] = true, [11605] = true}
 local SLAM_NAMES = {["猛击"] = true, ["Slam"] = true}
 
 local COLOR_MELEE   = {1.00, 0.78, 0.18, 0.96}
@@ -149,7 +149,7 @@ local function isInMeleeRange()
             if near then return true end
             -- Also allow large boss models where a known melee ability reports in-range.
             if C_Spell and type(C_Spell.IsSpellInRange) == "function" then
-                for _, probeID in ipairs({78, 772, 1752, 2973, 6807, 17364, 35395}) do
+                for _, probeID in ipairs({78, 772, 1752, 2973, 6807, 17364, 35395, 679, 407632}) do
                     local inR = Safe.call(C_Spell.IsSpellInRange, probeID, "target")
                     if Safe.readable(inR) and inR == true then return true end
                 end
@@ -322,6 +322,26 @@ local function startOffSwing(duration, now)
     syncCooldownVisuals()
 end
 
+local function resetBarWidgets(hideRoot)
+    local monBarAllowed = isEnabled() and (not DB or DB.Get("hud", "monitorShowSwingBar", true) ~= false)
+    for _, b in ipairs(barWidgets) do
+        local hostVisible = Safe.safeObject(b.host) and Safe.call(b.host.IsVisible, b.host) == true
+        if b.mainBar then
+            b.mainBar:SetValue(0)
+            local h = Safe.call(b.root.GetHeight, b.root) or 6
+            b.mainBar:SetHeight(math.max(3, h - 2))
+        end
+        if b.offBar then b.offBar:SetValue(0); b.offBar:Hide() end
+        if b.spark then b.spark:Hide() end
+        if b.timeText then b.timeText:SetText(""); b.timeText:Hide() end
+        if hideRoot or not hostVisible or not monBarAllowed then
+            if b.root and b.root:IsShown() then b.root:Hide() end
+        elseif b.root and not b.root:IsShown() then
+            b.root:Show()
+        end
+    end
+end
+
 local function clearSwings()
     mainState.active = false
     mainState.start = 0
@@ -338,6 +358,7 @@ local function clearSwings()
         if w.timeText then w.timeText:SetText(""); w.timeText:Hide() end
         if w.root and w.root:IsShown() then w.root:Hide() end
     end
+    resetBarWidgets(false)
 end
 
 local function rescaleTimer(state, newSpeed, now)
@@ -529,7 +550,10 @@ local function updateWidgets(now)
                 if b.timeText then b.timeText:SetText(""); b.timeText:Hide() end
             end
 
-            if showOH and offState.active and offState.duration > 0 then
+            local ohVisible = showOH and offState.active and offState.duration > 0
+            local h = Safe.call(b.root.GetHeight, b.root) or 6
+            b.mainBar:SetHeight(ohVisible and math.max(3, h - 3) or math.max(3, h - 2))
+            if ohVisible then
                 local ohProg = math.max(0, math.min(1, (now - offState.start) / offState.duration))
                 b.offBar:SetValue(ohProg)
                 b.offBar:Show()
@@ -736,7 +760,7 @@ function TigerHUD.testSwingTimer()
         startOffSwing(offSpeed, now)
     end
     updateWidgets(now)
-    Safe.print(string.format("正在演示圆球边缘环形攻击条（主手 %.2fs%s）。",
+    Safe.print(string.format("正在演示攻击计时条（主手 %.2fs%s）。",
         mainSpeed or 2.6, (offSpeed and showOffHandEnabled()) and string.format(" / 副手 %.2fs", offSpeed) or ""))
     return true
 end
@@ -907,11 +931,12 @@ driver:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 end)
 
 driver:SetScript("OnUpdate", function()
-    if #widgets == 0 then return end
-    if not mainState.active and not offState.active and not autoAttacking then
+    if #widgets == 0 and #barWidgets == 0 then return end
+    if not mainState.active and not offState.active and not autoAttacking and not autoShooting then
         for _, w in ipairs(widgets) do
             if w.root:IsShown() then w.root:Hide() end
         end
+        resetBarWidgets(false)
         return
     end
     local now = type(GetTime) == "function" and Safe.call(GetTime) or 0

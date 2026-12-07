@@ -20,47 +20,7 @@ local MIN_SIZE = 30
 
 local containerFrame
 local attachedHUD
-local syncedHUDAlpha = 1
-local durationFormatter
-
-local function getDurationFormatter()
-    if durationFormatter ~= nil then return durationFormatter or nil end
-    durationFormatter = false
-    if not C_StringUtil or type(C_StringUtil.CreateNumericRuleFormatter) ~= "function" then return nil end
-    local rounding = Enum and Enum.NumericRuleFormatRounding or {}
-    local function tryRules(rules, expect600)
-        local ok, formatter = pcall(C_StringUtil.CreateNumericRuleFormatter)
-        if not ok or not formatter then return nil end
-        if not pcall(formatter.SetBreakpoints, formatter, rules) then return nil end
-        local ok180, s180 = pcall(formatter.FormatNumber, formatter, 180)
-        if not (ok180 and s180 == "3:00") then return nil end
-        if expect600 ~= nil then
-            local ok600, s600 = pcall(formatter.FormatNumber, formatter, 600)
-            if not (ok600 and s600 == expect600) then return nil end
-        end
-        return formatter
-    end
-    local extended = tryRules({
-        {threshold = 0, format = ""},
-        {threshold = 0.000001, step = 1, rounding = rounding.Up or 1, format = "%d"},
-        {threshold = 60, step = 1, rounding = rounding.Up or 1, format = "%d:%02d",
-            components = {{div = 60, step = 1, rounding = rounding.Down or 2},
-                {mod = 60, step = 1, rounding = rounding.Down or 2}}},
-        {threshold = 180.000001, step = 60, rounding = rounding.Up or 1, format = "%dm",
-            components = {{div = 60, step = 1, rounding = rounding.Up or 1}}},
-        {threshold = 3600.000001, step = 3600, rounding = rounding.Up or 1, format = "%dh",
-            components = {{div = 3600, step = 1, rounding = rounding.Up or 1}}},
-    }, "10m")
-    durationFormatter = extended or tryRules({
-        {threshold = 0, format = ""},
-        {threshold = 0.000001, step = 1, rounding = rounding.Up or 1, format = "%d"},
-        {threshold = 60, step = 1, rounding = rounding.Up or 1, format = "%d:%02d",
-            components = {{div = 60, step = 1, rounding = rounding.Down or 2},
-                {mod = 60, step = 1, rounding = rounding.Down or 2}}},
-        {threshold = 180.000001, format = ""},
-    }, "") or false
-    return durationFormatter or nil
-end
+local getDurationFormatter = Safe.getDurationFormatter
 
 local function isEnabled()
     return DB.Get("hud", "zone2Enabled", true) == true
@@ -191,6 +151,14 @@ local function ensureNativeSlot(tile, id, auraIDs)
                 local bg = frame:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
                 bg:SetColorTexture(0.06, 0.05, 0.04, 1)
+                local flatBorder = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+                flatBorder:SetAllPoints()
+                flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96)
+                flatBorder:Hide()
+                local flatInner = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
+                flatInner:SetPoint("TOPLEFT", 1, -1); flatInner:SetPoint("BOTTOMRIGHT", -1, 1)
+                flatInner:SetColorTexture(0.75, 0.62, 0.34, 0.85)
+                flatInner:Hide()
                 local image = frame:CreateTexture(nil, "ARTWORK")
                 image:SetPoint("TOPLEFT", 2, -2); image:SetPoint("BOTTOMRIGHT", -2, 2)
                 image:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -199,6 +167,7 @@ local function ensureNativeSlot(tile, id, auraIDs)
                 border:SetAllPoints()
                 border:SetTexture(MEDIA .. "SlotFrame.tga")
                 border:SetVertexColor(0.95, 0.84, 0.56, 1)
+                tile.nativeBorder, tile.nativeFlatBorder, tile.nativeFlatInner = border, flatBorder, flatInner
                 local cooldown = CreateFrame("Cooldown", nil, frame, "CooldownFrameTemplate")
                 cooldown:SetAllPoints(image); cooldown:EnableMouse(false)
                 if type(cooldown.SetDrawSwipe) == "function" then cooldown:SetDrawSwipe(false) end
@@ -302,11 +271,32 @@ local function getConfiguredDebuffIDs()
     return {}
 end
 
+local function applyDebuffTileSkin(tile, flatSkin)
+    if not tile then return end
+    tile.flatSkin = flatSkin == true
+    if tile.flatBorder and tile.flatInner then
+        tile.flatBorder:SetShown(tile.flatSkin)
+        tile.flatInner:SetShown(tile.flatSkin)
+    end
+    if tile.border then tile.border:SetShown(not tile.flatSkin) end
+    if tile.nativeBorder and tile.nativeFlatBorder and tile.nativeFlatInner then
+        tile.nativeBorder:SetShown(not tile.flatSkin)
+        tile.nativeFlatBorder:SetShown(tile.flatSkin)
+        tile.nativeFlatInner:SetShown(tile.flatSkin)
+    end
+end
+
+local function setDebuffTileAccent(tile, r, g, b, a)
+    if tile.border then tile.border:SetVertexColor(r, g, b, a or 1) end
+    if tile.flatInner then tile.flatInner:SetColorTexture(r, g, b, a or 0.9) end
+end
+
 local function refreshVisibilityOnly()
     if not containerFrame then return end
     local show = isEnabled() and attachedHUD and attachedHUD:IsShown()
         and hasHostileTarget() and (containerFrame.activeCount or 0) > 0
-    containerFrame:SetAlpha(show and syncedHUDAlpha or 0)
+    -- Child of attachedHUD: inherits HUD's alpha & scale 1:1 (avoid alpha^2 / scale^2 multiplication).
+    containerFrame:SetAlpha(show and 1 or 0)
     if show then
         for i = 1, containerFrame.activeCount do
             local tile = containerFrame.tiles[i]
@@ -352,10 +342,11 @@ function TigerHUD.refreshTargetDebuffZone()
             #activeList, spec.maxSize, spec.minSize, align, "right", 0, spec.width)
 
         containerFrame:ClearAllPoints()
-        local scale = DB.Get("hud", "scale", 1.0)
-        if Safe.finite(scale) then containerFrame:SetScale(scale) end
+        -- Parented to attachedHUD: keep local scale at 1 so HUD scale is never squared.
+        containerFrame:SetScale(1)
         containerFrame:SetSize(spec.width, spec.maxSize)
         containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x, spec.y)
+        local flatSkin = spec.flatSkin == true
 
         for i = 1, MAX_DEBUFFS do
             local tile = containerFrame.tiles[i]
@@ -369,12 +360,13 @@ function TigerHUD.refreshTargetDebuffZone()
                 tile.spellID = id
                 tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
                 local native = ensureNativeSlot(tile, id, auraIDs)
+                applyDebuffTileSkin(tile, flatSkin)
                 if native then
                     tile.nativeHost:Show()
                     clearFallbackTime(tile)
                     tile.icon:SetDesaturated(true)
                     tile.icon:SetAlpha(0.78)
-                    tile.border:SetVertexColor(0.95, 0.34, 0.22, 0.92)
+                    setDebuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
                     tile.status:SetText("")
                     tile.wantMissingCue = true
                     tile.missingLabel:SetText("补")
@@ -413,7 +405,7 @@ function TigerHUD.refreshTargetDebuffZone()
             if state == true then
                 tile.icon:SetDesaturated(false)
                 tile.icon:SetAlpha(1)
-                tile.border:SetVertexColor(0.95, 0.84, 0.56, 1)
+                setDebuffTileAccent(tile, 0.95, 0.84, 0.56, 1)
                 local stacks = Safe.field(aura, "applications")
                 tile.status:SetText(Safe.finite(stacks) and stacks >= 1 and tostring(stacks) or "")
                 tile.status:SetTextColor(1, 0.95, 0.72)
@@ -424,7 +416,7 @@ function TigerHUD.refreshTargetDebuffZone()
             else
                 tile.icon:SetDesaturated(true)
                 tile.icon:SetAlpha(0.78)
-                tile.border:SetVertexColor(0.95, 0.34, 0.22, 0.92)
+                setDebuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
                 tile.status:SetText("")
                 tile.wantMissingCue = true
                 tile.missingLabel:SetText("补")
@@ -462,6 +454,14 @@ function TigerHUD.attachTargetDebuffZone(hud)
         local bg = tile:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         bg:SetColorTexture(0.08, 0.06, 0.05, 0.85)
+        local flatBorder = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
+        flatBorder:SetAllPoints()
+        flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96)
+        flatBorder:Hide()
+        local flatInner = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
+        flatInner:SetPoint("TOPLEFT", 1, -1); flatInner:SetPoint("BOTTOMRIGHT", -1, 1)
+        flatInner:SetColorTexture(0.95, 0.34, 0.22, 0.92)
+        flatInner:Hide()
         local icon = tile:CreateTexture(nil, "ARTWORK")
         icon:SetPoint("TOPLEFT", 2, -2); icon:SetPoint("BOTTOMRIGHT", -2, 2)
         icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -484,7 +484,8 @@ function TigerHUD.attachTargetDebuffZone(hud)
         local time = tile:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         time:SetPoint("BOTTOM", tile, "TOP", 0, 2)
         time:SetShadowColor(0, 0, 0, 1); time:SetShadowOffset(1, -1)
-        tile.icon, tile.border, tile.status, tile.missingBg, tile.missingLabel, tile.time = icon, border, status, missingBg, missingLabel, time
+        tile.icon, tile.border, tile.flatBorder, tile.flatInner = icon, border, flatBorder, flatInner
+        tile.status, tile.missingBg, tile.missingLabel, tile.time = status, missingBg, missingLabel, time
         tile:Hide()
         f.tiles[i] = tile
     end
@@ -557,9 +558,8 @@ TigerHUD.Module.Register("hud.targetDebuffs", {
 })
 
 
-function TigerHUD.syncTargetDebuffVisuals(scale, alpha)
-    if Safe.finite(alpha) then syncedHUDAlpha = alpha end
+function TigerHUD.syncTargetDebuffVisuals()
     if not containerFrame then return end
-    if Safe.finite(scale) and not Safe.inCombat() then containerFrame:SetScale(scale) end
-    syncVisibility()
+    if not Safe.inCombat() then containerFrame:SetScale(1) end
+    refreshVisibilityOnly()
 end

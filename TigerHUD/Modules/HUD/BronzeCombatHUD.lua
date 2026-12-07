@@ -360,27 +360,30 @@ end
 local function computeMonitorRowLayout(nLeft, nRight, totalW, maxSize, minSize, gap, midGap)
     local total = nLeft + nRight
     if total <= 0 then return maxSize, {}, {}, nil end
+    local effGap = (total >= 10) and math.min(gap, 2) or gap
     local hasBoth = (nLeft > 0 and nRight > 0)
-    local gapsW = (nLeft > 1 and (nLeft - 1) * gap or 0)
-        + (nRight > 1 and (nRight - 1) * gap or 0)
+    local gapsW = (nLeft > 1 and (nLeft - 1) * effGap or 0)
+        + (nRight > 1 and (nRight - 1) * effGap or 0)
         + (hasBoth and midGap or 0)
-    local avail = totalW - gapsW
-    local size = math.floor(avail / total)
-    if size > maxSize then size = maxSize end
-    if size < minSize then size = minSize end
+    local avail = math.max(total * 16, totalW - gapsW)
+    local raw = math.floor(avail / total)
+    local size = math.min(maxSize, math.max(minSize, raw))
+    if total * size + gapsW > totalW then
+        size = math.max(16, math.floor((totalW - gapsW) / total))
+    end
 
-    local leftW = nLeft > 0 and (nLeft * size + (nLeft - 1) * gap) or 0
-    local rightW = nRight > 0 and (nRight * size + (nRight - 1) * gap) or 0
+    local leftW = nLeft > 0 and (nLeft * size + (nLeft - 1) * effGap) or 0
+    local rightW = nRight > 0 and (nRight * size + (nRight - 1) * effGap) or 0
     local usedW = leftW + rightW + (hasBoth and midGap or 0)
     local startX = math.floor((totalW - usedW) / 2 + 0.5)
 
     local leftPos, rightPos = {}, {}
     for i = 1, nLeft do
-        leftPos[i] = startX + (i - 1) * (size + gap)
+        leftPos[i] = startX + (i - 1) * (size + effGap)
     end
     local rightStart = startX + leftW + (hasBoth and midGap or 0)
     for i = 1, nRight do
-        rightPos[i] = rightStart + (i - 1) * (size + gap)
+        rightPos[i] = rightStart + (i - 1) * (size + effGap)
     end
     local divX = hasBoth and (startX + leftW + math.floor(midGap / 2)) or nil
     return size, leftPos, rightPos, divX
@@ -1098,7 +1101,12 @@ local function layoutZones()
     local showExtras = DB and DB.Get("hud", "showTargetExtras", true) ~= false
 
     if Safe.finite(scale) then
-        hud:SetScale(math.max(0.70, math.min(1.40, scale)))
+        local clampedScale = math.max(0.70, math.min(1.40, scale))
+        hud:SetScale(clampedScale)
+        if not dragging then
+            hud:ClearAllPoints()
+            hud:SetPoint("CENTER", UIParent, "CENTER", (character.x or 0) / clampedScale, (character.y or -200) / clampedScale)
+        end
     end
 
     -- Toggle mode-specific visual layers cleanly
@@ -1282,8 +1290,10 @@ local function finishDrag(frame)
     dragging, pendingDragStop = false, nil
     local x, y = frame:GetCenter()
     local px, py = UIParent:GetCenter()
+    local s = Safe.call(frame.GetScale, frame)
+    if not Safe.finite(s) or s <= 0 then s = 1 end
     if character and Safe.finite(x) and Safe.finite(y) and Safe.finite(px) and Safe.finite(py) then
-        character.x, character.y = x - px, y - py
+        character.x, character.y = x * s - px, y * s - py
     end
 end
 
@@ -1468,8 +1478,12 @@ function toolbox.setHUDZoneSlot(zoneKey, index, spellID)
     if Safe.inCombat() then return false, "战斗中无法修改技能" end
     if not validSlot(spellID) then return false, "技能无效" end
     if zoneKey == "zone1" then
+        if type(toolbox.setBuffWatchSlot) == "function" then
+            return toolbox.setBuffWatchSlot(index, spellID)
+        end
         if spellID then
-            return toolbox.addBuffWatch and toolbox.addBuffWatch(spellID) or false, "增益模块不可用"
+            if type(toolbox.addBuffWatch) ~= "function" then return false, "增益模块不可用" end
+            return toolbox.addBuffWatch(spellID)
         else
             local list = toolbox.getBuffWatchList and toolbox.getBuffWatchList()
             local existing = list and list[index]
@@ -1593,8 +1607,6 @@ function toolbox.setHUDEnabled(value)
     if value then KeyBindings.markDirty(); KeyBindings.installHooks(getKeyState) end
     config.enabled = value
     if value then updateNativeFrames(hud:IsShown()) else updateNativeFrames(false) end
-    if type(toolbox.syncPartyFrames) == "function" then pcall(toolbox.syncPartyFrames) end
-    if type(toolbox.syncFocusFrame) == "function" then pcall(toolbox.syncFocusFrame) end
     ClassPlugins.DispatchHUDStateChanged(hud)
     refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); notify()
     return true
@@ -1620,8 +1632,10 @@ function toolbox.reloadBronzeHUDData()
     initData()
     if hud and character and not Safe.inCombat() then
         layoutZones()
+        local s = Safe.call(hud.GetScale, hud)
+        if not Safe.finite(s) or s <= 0 then s = 1 end
         hud:ClearAllPoints()
-        hud:SetPoint("CENTER", UIParent, "CENTER", character.x or 0, character.y or -200)
+        hud:SetPoint("CENTER", UIParent, "CENTER", (character.x or 0) / s, (character.y or -200) / s)
         KeyBindings.markDirty()
         refreshVitals(); refreshCooldowns(); refreshUsabilityAll()
     end
@@ -1633,8 +1647,10 @@ function toolbox.resetHUDPosition()
     local config = currentData()
     if config then config.x, config.y = nil, nil end
     if hud then
+        local s = Safe.call(hud.GetScale, hud)
+        if not Safe.finite(s) or s <= 0 then s = 1 end
         hud:ClearAllPoints()
-        hud:SetPoint("CENTER", UIParent, "CENTER", 0, -200)
+        hud:SetPoint("CENTER", UIParent, "CENTER", 0, -200 / s)
     end
     return true
 end
@@ -1698,7 +1714,7 @@ end
 
 driver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     if event == "PLAYER_LOGIN" then
-        initData()
+        if not character then initData() end
         if character and character.enabled then
             local ready = ensureHUD()
             if ready and hud and hud:IsShown() then updateNativeFrames(true) end
@@ -1715,6 +1731,10 @@ driver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
     elseif event == "PLAYER_REGEN_DISABLED" then
         if dragging then
             if not Safe.inCombat() then pcall(finishDrag, hud) else pendingDragStop = true end
+        end
+        if unlocked then
+            unlocked = false
+            if hud and hud.handle then hud.handle:Hide() end
         end
         applyHUDVisibilityAlpha()
     elseif event == "CVAR_UPDATE" then
@@ -1842,6 +1862,11 @@ local function updateOrbCCOverlay(frame)
         return
     end
     local eff = toolbox.Control.GetCurrentEffect()
+    local ccActive = eff ~= nil
+    if frame.lastCCActive ~= ccActive then
+        frame.lastCCActive = ccActive
+        applyHUDVisibilityAlpha()
+    end
     if not eff then
         frame.ccBadge:Hide()
         if banner then banner:Hide() end
@@ -1876,7 +1901,8 @@ if toolbox.Events and type(toolbox.Events.ScheduleInterval) == "function" then
     end)
     toolbox.Events.On("BronzeHUDZones", "SETTINGS_CHANGED", function(section, key)
         if section == "hud" then
-            if key == "hideNativeFrames" and hud and not Safe.inCombat() then
+            if key == "mode" then return end
+            if (key == "hideNativeFrames" or key == "showCastbars") and hud and not Safe.inCombat() then
                 updateNativeFrames(hud:IsShown())
             end
             toolbox.relayoutBronzeHUDZones()

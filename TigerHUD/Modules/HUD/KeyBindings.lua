@@ -95,6 +95,8 @@ end
 local function clickBindingKey(frameName, fallbackCommand)
     local key = bindingKey("CLICK " .. frameName .. ":LeftButton")
     if key then return key end
+    key = bindingKey("CLICK " .. frameName .. ":Keybind")
+    if key then return key end
     if fallbackCommand then return bindingKey(fallbackCommand) end
     return nil
 end
@@ -117,7 +119,12 @@ local function keyLabel(key)
     if not base then
         local mouse, pad = rest:match("^BUTTON(%d+)$"), rest:match("^NUMPAD(%d)$")
         if mouse then base = "M" .. mouse elseif pad then base = "N" .. pad
-        elseif rest:match("^[A-Z0-9]$") or rest:match("^F%d%d?$") or rest == "-" or rest == "=" then base = rest end
+        elseif rest:match("^[A-Z0-9]$") or rest:match("^F%d%d?$")
+            or rest == "-" or rest == "=" or rest == "`" or rest == "~"
+            or rest == "[" or rest == "]" or rest == ";" or rest == "'"
+            or rest == "," or rest == "." or rest == "/" or rest == "\\" then
+            base = rest
+        end
     end
     return (base and (prefix .. base) or localized):gsub("|", "||"):gsub("[\r\n]", " ")
 end
@@ -135,26 +142,28 @@ end
 
 -- Read-only scan of mainstream 3rd-party action bar buttons (ElvUI / Bartender4 / Dominos / NDui)
 local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByName)
-    -- 1. ElvUI: ElvUI_Bar1Button1 .. ElvUI_Bar10Button12
-    if _G.ElvUI_Bar1Button1 then
-        for bar = 1, 10 do
-            for idx = 1, 12 do
-                local btnName = "ElvUI_Bar" .. bar .. "Button" .. idx
-                local btn = _G[btnName]
-                if btn then
-                    local spell = resolveActionSlotSpell(buttonActionSlot(btn))
-                    if spell then
-                        local key = clickBindingKey(btnName, bar == 1 and ("ACTIONBUTTON" .. idx) or nil)
-                        recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+    -- 1. ElvUI: ElvUI_Bar1Button1 .. ElvUI_Bar15Button12
+    if Safe.isAddonLoaded("ElvUI") or _G.ElvUI_Bar1Button1 then
+        for bar = 1, 15 do
+            if _G["ElvUI_Bar" .. bar .. "Button1"] then
+                for idx = 1, 12 do
+                    local btnName = "ElvUI_Bar" .. bar .. "Button" .. idx
+                    local btn = _G[btnName]
+                    if btn then
+                        local spell = resolveActionSlotSpell(buttonActionSlot(btn))
+                        if spell then
+                            local key = clickBindingKey(btnName, bar == 1 and ("ACTIONBUTTON" .. idx) or nil)
+                            recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+                        end
                     end
                 end
             end
         end
     end
 
-    -- 2. Bartender4: BT4Button1 .. BT4Button120
-    if _G.BT4Button1 then
-        for idx = 1, 120 do
+    -- 2. Bartender4: BT4Button1 .. BT4Button144
+    if Safe.isAddonLoaded("Bartender4") or _G.BT4Button1 then
+        for idx = 1, 144 do
             local btnName = "BT4Button" .. idx
             local btn = _G[btnName]
             if btn then
@@ -168,7 +177,7 @@ local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByNa
     end
 
     -- 3. Dominos: DominosActionButton1 .. DominosActionButton120
-    if _G.DominosActionButton1 then
+    if Safe.isAddonLoaded("Dominos") or _G.DominosActionButton1 then
         for idx = 1, 120 do
             local btnName = "DominosActionButton" .. idx
             local btn = _G[btnName]
@@ -183,16 +192,18 @@ local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByNa
     end
 
     -- 4. NDui: NDui_ActionBar1Button1 .. NDui_ActionBar8Button12
-    if _G.NDui_ActionBar1Button1 then
+    if Safe.isAddonLoaded("NDui") or _G.NDui_ActionBar1Button1 then
         for bar = 1, 8 do
-            for idx = 1, 12 do
-                local btnName = "NDui_ActionBar" .. bar .. "Button" .. idx
-                local btn = _G[btnName]
-                if btn then
-                    local spell = resolveActionSlotSpell(buttonActionSlot(btn))
-                    if spell then
-                        local key = clickBindingKey(btnName, bar == 1 and ("ACTIONBUTTON" .. idx) or nil)
-                        recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+            if _G["NDui_ActionBar" .. bar .. "Button1"] then
+                for idx = 1, 12 do
+                    local btnName = "NDui_ActionBar" .. bar .. "Button" .. idx
+                    local btn = _G[btnName]
+                    if btn then
+                        local spell = resolveActionSlotSpell(buttonActionSlot(btn))
+                        if spell then
+                            local key = clickBindingKey(btnName, bar == 1 and ("ACTIONBUTTON" .. idx) or nil)
+                            recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+                        end
                     end
                 end
             end

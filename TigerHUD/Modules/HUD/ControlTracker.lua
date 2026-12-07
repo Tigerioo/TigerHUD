@@ -1,5 +1,4 @@
--- Bidirectional Crowd-Control (Self + Target) and Stealth Tracker.
--- Shared by BOTH TigerClassicHUD and BronzeCombatHUD (with optional orb overlay).
+-- Bidirectional Crowd-Control (Self + Target) and Stealth Tracker for TigerHUD (dual-mode aware).
 local _, TigerHUD = ...
 local Safe = TigerHUD.Safe
 local DB = TigerHUD.DB
@@ -14,8 +13,9 @@ local HARD_CONTROL = {
 }
 
 local function timedEffect(kind, name, expiration, clock)
+    local now = Safe.call(GetTime)
     local ends = Safe.finite(expiration) and expiration or nil
-    if ends and ends <= GetTime() then return end
+    if ends and Safe.finite(now) and ends <= now then return end
     if not ends and not clock then return end
     return {kind = kind, name = name, ends = ends, clock = clock}
 end
@@ -47,7 +47,8 @@ local function playerLoss()
         local locType = Safe.tableOK(data) and Safe.field(data, "locType")
         if type(locType) == "string" and HARD_CONTROL[locType] then
             local remaining = Safe.field(data, "timeRemaining")
-            local ends = Safe.finite(remaining) and (GetTime() + remaining) or nil
+            local now = Safe.call(GetTime)
+            local ends = (Safe.finite(remaining) and Safe.finite(now)) and (now + remaining) or nil
             local spellID = Safe.field(data, "spellID")
             local name = Safe.validID(spellID) and C_Spell and Safe.call(C_Spell.GetSpellName, spellID)
             local clock = api.GetActiveLossOfControlDuration and Safe.callRaw(api.GetActiveLossOfControlDuration, "player", index)

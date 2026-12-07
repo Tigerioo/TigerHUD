@@ -14,13 +14,20 @@ function TigerHUD.applyHUDMode(mode)
     end
     mode = mode or DB.GetHUDMode()
     if mode == "fullBronze" or mode == "monitorOnly" then
-        if type(TigerHUD.setHUDLayoutMode) == "function" then
-            local ok, reason = TigerHUD.setHUDLayoutMode(mode)
-            if ok == false then return false, reason end
-        end
-        if type(TigerHUD.setHUDEnabled) == "function" then
-            local ok, reason = TigerHUD.setHUDEnabled(true)
-            if ok == false then return false, reason end
+        local st = type(TigerHUD.getHUDState) == "function" and TigerHUD.getHUDState() or nil
+        if st and st.enabled and _G.TigerHUDFrame and _G.TigerHUDFrame:IsShown() then
+            if type(TigerHUD.setHUDLayoutMode) == "function" then
+                return TigerHUD.setHUDLayoutMode(mode)
+            end
+        else
+            if type(TigerHUD.setHUDEnabled) == "function" then
+                local ok, reason = TigerHUD.setHUDEnabled(true)
+                if ok == false then return false, reason end
+            end
+            if type(TigerHUD.setHUDLayoutMode) == "function" then
+                local ok, reason = TigerHUD.setHUDLayoutMode(mode)
+                if ok == false then return false, reason end
+            end
         end
     else
         if type(TigerHUD.setHUDEnabled) == "function" then pcall(TigerHUD.setHUDEnabled, false) end
