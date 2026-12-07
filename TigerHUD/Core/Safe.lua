@@ -138,3 +138,44 @@ function Safe.print(text)
         print(msg)
     end
 end
+
+local durationFormatter
+
+function Safe.getDurationFormatter()
+    if durationFormatter ~= nil then return durationFormatter or nil end
+    durationFormatter = false
+    if not C_StringUtil or type(C_StringUtil.CreateNumericRuleFormatter) ~= "function" then return nil end
+    local rounding = Enum and Enum.NumericRuleFormatRounding or {}
+    local function tryRules(rules, expect600)
+        local ok, formatter = pcall(C_StringUtil.CreateNumericRuleFormatter)
+        if not ok or not formatter then return nil end
+        if not pcall(formatter.SetBreakpoints, formatter, rules) then return nil end
+        local ok180, s180 = pcall(formatter.FormatNumber, formatter, 180)
+        if not (ok180 and s180 == "3:00") then return nil end
+        if expect600 ~= nil then
+            local ok600, s600 = pcall(formatter.FormatNumber, formatter, 600)
+            if not (ok600 and s600 == expect600) then return nil end
+        end
+        return formatter
+    end
+    local extended = tryRules({
+        {threshold = 0, format = ""},
+        {threshold = 0.000001, step = 1, rounding = rounding.Up or 1, format = "%d"},
+        {threshold = 60, step = 1, rounding = rounding.Up or 1, format = "%d:%02d",
+            components = {{div = 60, step = 1, rounding = rounding.Down or 2},
+                {mod = 60, step = 1, rounding = rounding.Down or 2}}},
+        {threshold = 180.000001, step = 60, rounding = rounding.Up or 1, format = "%dm",
+            components = {{div = 60, step = 1, rounding = rounding.Up or 1}}},
+        {threshold = 3600.000001, step = 3600, rounding = rounding.Up or 1, format = "%dh",
+            components = {{div = 3600, step = 1, rounding = rounding.Up or 1}}},
+    }, "10m")
+    durationFormatter = extended or tryRules({
+        {threshold = 0, format = ""},
+        {threshold = 0.000001, step = 1, rounding = rounding.Up or 1, format = "%d"},
+        {threshold = 60, step = 1, rounding = rounding.Up or 1, format = "%d:%02d",
+            components = {{div = 60, step = 1, rounding = rounding.Down or 2},
+                {mod = 60, step = 1, rounding = rounding.Down or 2}}},
+        {threshold = 180.000001, format = ""},
+    }, "") or false
+    return durationFormatter or nil
+end

@@ -97,6 +97,9 @@ end
 
 Events.RegisterEvent("ClassInfo", "SPELLS_CHANGED", invalidateCaches)
 Events.RegisterEvent("ClassInfo", "PLAYER_REGEN_ENABLED", invalidateCaches)
+Events.RegisterEvent("ClassInfo", "PLAYER_TALENT_UPDATE", invalidateCaches)
+Events.RegisterEvent("ClassInfo", "TRAIT_CONFIG_UPDATED", invalidateCaches)
+Events.RegisterEvent("ClassInfo", "ACTIVE_COMBAT_CONFIG_CHANGED", invalidateCaches)
 
 function ClassInfo.scanSpellBook(includeSubName)
     if not includeSubName and spellBookCache then return spellBookCache end
@@ -156,6 +159,10 @@ function ClassInfo.isSpellLearned(id, name)
         learnedCache[id] = true
         return true
     end
+    if type(name) ~= "string" or name == "" then
+        name = select(1, ClassInfo.spellInfo(id))
+    end
+    if type(name) ~= "string" or name == "" then return nil end
     local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player
     local spellType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell
     if type(book) ~= "table" or bank == nil or spellType == nil
@@ -168,21 +175,21 @@ function ClassInfo.isSpellLearned(id, name)
     if not Safe.finite(count) or count < 0 or count > 200 then return nil end
     for i = 1, count do
         local line = Safe.call(book.GetSpellBookSkillLineInfo, i)
-        if not Safe.tableOK(line) then return nil end
-        local offset, amount = Safe.field(line, "itemIndexOffset"), Safe.field(line, "numSpellBookItems")
-        if not Safe.finite(offset) or not Safe.finite(amount) or offset < 0 or amount < 0 or amount > 1000 then
-            return nil
-        end
-        for index = offset + 1, offset + amount do
-            local item = Safe.call(book.GetSpellBookItemInfo, index, bank)
-            if not Safe.tableOK(item) then return nil end
-            local itemName = Safe.field(item, "name")
-            local kind = Safe.field(item, "itemType")
-            local offSpec = Safe.field(item, "isOffSpec")
-            if type(itemName) ~= "string" or kind == nil or offSpec == nil then return nil end
-            if itemName == name and kind == spellType and offSpec == false then
-                learnedCache[id] = true
-                return true
+        if Safe.tableOK(line) then
+            local offset, amount = Safe.field(line, "itemIndexOffset"), Safe.field(line, "numSpellBookItems")
+            if Safe.finite(offset) and Safe.finite(amount) and offset >= 0 and amount >= 0 and amount <= 1000 then
+                for index = offset + 1, offset + amount do
+                    local item = Safe.call(book.GetSpellBookItemInfo, index, bank)
+                    if Safe.tableOK(item) then
+                        local itemName = Safe.field(item, "name")
+                        local kind = Safe.field(item, "itemType")
+                        local offSpec = Safe.field(item, "isOffSpec")
+                        if kind == spellType and offSpec == false and type(itemName) == "string" and itemName == name then
+                            learnedCache[id] = true
+                            return true
+                        end
+                    end
+                end
             end
         end
     end

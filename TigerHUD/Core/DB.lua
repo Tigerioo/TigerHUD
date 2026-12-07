@@ -74,14 +74,7 @@ function DB.DefaultProfile()
             rotationOnlyOnHUD = true,
             rotationShowBadge = false,
             rotationPreCombat = true,
-            locked = true,
             minimapButton = true,
-        },
-        unitFrames = {
-            totEnabled = true,
-        },
-        auras = {
-            buffMonitorEnabled = true,
         },
     }
 end
@@ -89,15 +82,6 @@ end
 function DB.DefaultChar()
     return {
         schemaVersion = CHAR_SCHEMA,
-        buffWatch = {
-            enabled = true,
-            displayMode = "always",
-            spells = {},
-            kinds = {},
-        },
-        classOptions = {
-            totemPlaceholder = "text", -- "text" | "glyph"
-        },
     }
 end
 
@@ -151,10 +135,6 @@ function DB.Ensure()
 
     mergeDefaults(cdb, DB.DefaultChar())
     cdb.schemaVersion = CHAR_SCHEMA
-    if type(cdb.buffWatch) ~= "table" then cdb.buffWatch = DB.DefaultChar().buffWatch end
-    if type(cdb.buffWatch.spells) ~= "table" then cdb.buffWatch.spells = {} end
-    if type(cdb.buffWatch.kinds) ~= "table" then cdb.buffWatch.kinds = {} end
-    if type(cdb.classOptions) ~= "table" then cdb.classOptions = {totemPlaceholder = "text"} end
 
     initialized = true
     return adb, cdb
@@ -206,12 +186,30 @@ function DB.Get(section, key, fallback)
     return fallback
 end
 
+local function clampHudSetting(key, value)
+    if key == "scale" then
+        if not Safe.finite(value) then return 1.0 end
+        return math.max(0.70, math.min(1.40, value))
+    elseif key == "oocAlpha" then
+        if not Safe.finite(value) then return 0.35 end
+        return math.max(0.0, math.min(1.0, value))
+    elseif key == "monitorWidth" then
+        if not Safe.finite(value) then return 376 end
+        return math.max(320, math.min(440, math.floor(value + 0.5)))
+    elseif key == "swingTimeSize" then
+        if not Safe.finite(value) then return 13 end
+        return math.max(10, math.min(20, math.floor(value + 0.5)))
+    end
+    return value
+end
+
 function DB.Set(section, key, value)
     local profile = DB.GetProfile()
     if key == nil then
         profile[section] = value
     else
         if type(profile[section]) ~= "table" then profile[section] = {} end
+        if section == "hud" then value = clampHudSetting(key, value) end
         profile[section][key] = value
     end
     if initialized then
@@ -361,6 +359,15 @@ function DB.ExportHUDString()
     local hudCfg = profile.hud or {}
     local state = type(TigerHUD.getHUDState) == "function" and TigerHUD.getHUDState() or {}
     local zones = state.zones or {}
+    local z1Kinds = {}
+    if type(zones.zone1) == "table" and type(TigerHUD.getBuffWatchKind) == "function" then
+        for i = 1, math.min(#zones.zone1, 8) do
+            local id = zones.zone1[i]
+            if Safe.validID(id) then
+                z1Kinds[#z1Kinds + 1] = (TigerHUD.getBuffWatchKind(id) == "proc") and "p" or "m"
+            end
+        end
+    end
     local fields = {
         "m=" .. tostring(DB.GetHUDMode()),
         "s=" .. string.format("%.2f", hudCfg.scale or 1.0),
@@ -372,6 +379,7 @@ function DB.ExportHUDString()
         "r=" .. tostring(hudCfg.rotationMode or "auto"),
         "g=" .. tostring(hudCfg.rotationGlowStyle or "gold"),
         "z1=" .. joinIDs(zones.zone1),
+        "z1k=" .. table.concat(z1Kinds, ","),
         "z2=" .. joinIDs(zones.zone2),
         "z3=" .. joinIDs(zones.zone3),
         "z4=" .. joinIDs(zones.zone4),
@@ -415,10 +423,18 @@ function DB.ImportHUDString(encoded)
     if kv.g == "gold" or kv.g == "cyan" or kv.g == "crimson" then hudCfg.rotationGlowStyle = kv.g end
 
     -- Apply imported 6-zone spell lists into active spec & BuffMonitor
-    local z1 = parseIDs(kv.z1, 16)
+    local z1 = parseIDs(kv.z1, 8)
+    local z1Kinds = {}
+    if type(kv.z1k) == "string" and kv.z1k ~= "" then
+        for tok in kv.z1k:gmatch("[^,]+") do
+            z1Kinds[#z1Kinds + 1] = (tok == "p") and "proc" or "maintain"
+        end
+    end
     if #z1 > 0 and type(TigerHUD.setBuffWatchFromPreset) == "function" then
         local presetItems = {}
-        for _, id in ipairs(z1) do presetItems[#presetItems + 1] = {id = id, kind = "maintain"} end
+        for i, id in ipairs(z1) do
+            presetItems[#presetItems + 1] = {id = id, kind = z1Kinds[i] or "maintain"}
+        end
         pcall(TigerHUD.setBuffWatchFromPreset, presetItems, false)
     end
     if type(TigerHUD.importHUDZonesTable) == "function" then
