@@ -19,7 +19,7 @@ TigerHUD.RotationAdvisor = RotationAdvisor
 local MEDIA = TigerHUD.Media.BRONZE_DIR
 
 -- Rule constructor:
---   when: "opener" | "reactive" | "selfBuffMissing" | "debuffMissing" | "debuffStacks" | "cdReady" | "filler"
+--   when: "opener" | "reactive" | "proc" | "selfBuffMissing" | "debuffMissing" | "debuffStacks" | "cdReady" | "filler"
 --   mode: "both" | "st" | "aoe"
 local function R(id, zh, en, when, opts)
     opts = opts or {}
@@ -34,14 +34,18 @@ local function R(id, zh, en, when, opts)
         refresh = opts.refresh or 3,
         maxStacks = opts.maxStacks or 1,
         requireID = opts.requireID,
+        anyOf = opts.anyOf,
     }
 end
+
+local PALADIN_SEALS = {20375, 21084, 20423, 20165, 20166, 20164}
+local SHAMAN_SHIELDS = {408510, 324}
 
 -- === Complete Forever 1.60.1 9-Class x 27-Spec Action Priority Lists ===
 -- Primary authoritative source: github.com/wowsims/forever @ commit 97ea16a7 (2026-12-07)
 -- All 22 DPS/Tank specs are directly aligned to official WoWSims Forever APLs;
 -- 5 pure healer specs (no DPS sim in WoWSims) are explicitly labeled as DungeonsForeverClass 1.60.1 solo/off-DPS.
--- Audit & re-sync script: tools/audit_wowsims_apls.py | Spec doc: docs/09-wowsims-forever-apl-alignment.md
+-- Audit & re-sync script: tools/audit_wowsims_apls.py
 RotationAdvisor.WOWSIMS_COMMIT = "97ea16a7"
 RotationAdvisor.SOURCES = {
     ["WARRIOR:arms"]         = "wowsims/forever@97ea16a7 (warrior/dps/apls/arms.apl.json)",
@@ -139,7 +143,7 @@ RotationAdvisor.ROTATIONS = {
             R(25780,   "正义之怒", "Righteous Fury",         "selfBuffMissing", {dur = 1800, refresh = 30}),
             R(20271,   "审判",     "Judgement",              "cdReady",         {cd = 8}),
             R(1310994, "迅捷审判", "Swift Judgement",        "cdReady",         {cd = 8}),
-            R(20423,   "愤怒圣印", "Seal of Fury",           "selfBuffMissing", {dur = 30, refresh = 4}),
+            R(20423,   "愤怒圣印", "Seal of Fury",           "selfBuffMissing", {dur = 30, refresh = 4, anyOf = PALADIN_SEALS}),
             R(26573,   "奉献",     "Consecration",           "cdReady",         {cd = 8}),
             R(20473,   "神圣震击", "Holy Shock",             "cdReady",         {cd = 15}),
             R(20925,   "神圣之盾", "Holy Shield",            "cdReady",         {cd = 10, dur = 10}),
@@ -151,8 +155,8 @@ RotationAdvisor.ROTATIONS = {
         -- Source: wowsims/forever@97ea16a7 ui/specs/paladin/retribution/apls/default.apl.siml
         retribution = {
             R(19740,  "力量祝福", "Blessing of Might",      "selfBuffMissing", {dur = 300, refresh = 15}),
-            R(20375,  "命令圣印", "Seal of Command",        "selfBuffMissing", {dur = 30, refresh = 4}),
-            R(21084,  "正义圣印", "Seal of Righteousness",  "selfBuffMissing", {dur = 30, refresh = 4}),
+            R(20375,  "命令圣印", "Seal of Command",        "selfBuffMissing", {dur = 30, refresh = 4, anyOf = PALADIN_SEALS}),
+            R(21084,  "正义圣印", "Seal of Righteousness",  "selfBuffMissing", {dur = 30, refresh = 4, anyOf = PALADIN_SEALS}),
             R(20271,  "审判",     "Judgement",              "cdReady",         {cd = 8}),
             R(24275,  "愤怒之锤", "Hammer of Wrath",        "reactive",        {cd = 6}),
             R(679,    "神圣打击", "Holy Strike",            "cdReady",         {cd = 6}),
@@ -163,7 +167,7 @@ RotationAdvisor.ROTATIONS = {
         -- Source: DungeonsForeverClass 1.60.1 (solo/off-DPS; no WoWSims healer DPS sim)
         holy = {
             R(19742, "智慧祝福", "Blessing of Wisdom",     "selfBuffMissing", {dur = 300, refresh = 15}),
-            R(21084, "正义圣印", "Seal of Righteousness",  "selfBuffMissing", {dur = 30, refresh = 4}),
+            R(21084, "正义圣印", "Seal of Righteousness",  "selfBuffMissing", {dur = 30, refresh = 4, anyOf = PALADIN_SEALS}),
             R(24275, "愤怒之锤", "Hammer of Wrath",        "reactive",        {cd = 6}),
             R(20271, "审判",     "Judgement",              "cdReady",         {cd = 8}),
             R(679,   "神圣打击", "Holy Strike",            "cdReady",         {cd = 6}),
@@ -289,8 +293,8 @@ RotationAdvisor.ROTATIONS = {
     SHAMAN = {
         -- Source: wowsims/forever@97ea16a7 ui/specs/shaman/elemental/defaults.siml
         elemental = {
-            R(408510,  "水之护盾", "Water Shield",      "selfBuffMissing", {dur = 600, refresh = 20}),
-            R(324,     "闪电之盾", "Lightning Shield",  "selfBuffMissing", {dur = 600, refresh = 20}),
+            R(408510,  "水之护盾", "Water Shield",      "selfBuffMissing", {dur = 600, refresh = 20, anyOf = SHAMAN_SHIELDS}),
+            R(324,     "闪电之盾", "Lightning Shield",  "selfBuffMissing", {dur = 600, refresh = 20, anyOf = SHAMAN_SHIELDS}),
             R(16166,   "元素掌握", "Elemental Mastery", "cdReady",         {cd = 180}),
             R(421,     "闪电链",   "Chain Lightning",   "cdReady",         {cd = 6}),
             R(408345,  "火焰新星", "Fire Nova",         "cdReady",         {mode = "aoe", cd = 10}),
@@ -300,19 +304,19 @@ RotationAdvisor.ROTATIONS = {
         },
         -- Source: wowsims/forever@97ea16a7 ui/specs/shaman/enhancement/builds/default.build.json
         enhancement = {
-            R(408510, "水之护盾", "Water Shield",     "selfBuffMissing", {dur = 600, refresh = 20}),
-            R(324,    "闪电之盾", "Lightning Shield", "selfBuffMissing", {dur = 600, refresh = 20}),
+            R(408510, "水之护盾", "Water Shield",     "selfBuffMissing", {dur = 600, refresh = 20, anyOf = SHAMAN_SHIELDS}),
+            R(324,    "闪电之盾", "Lightning Shield", "selfBuffMissing", {dur = 600, refresh = 20, anyOf = SHAMAN_SHIELDS}),
             R(421,    "闪电链",   "Chain Lightning",  "cdReady",         {mode = "aoe", cd = 6}),
             R(408345, "火焰新星", "Fire Nova",        "cdReady",         {mode = "aoe", cd = 10}),
             R(8050,   "烈焰震击", "Flame Shock",      "debuffMissing",   {cd = 6, dur = 12, refresh = 2}),
             R(17364,  "风暴打击", "Stormstrike",      "cdReady",         {cd = 6}),
             R(8042,   "地震术",   "Earth Shock",      "cdReady",         {cd = 6}),
-            R(403,    "闪电箭",   "Lightning Bolt",   "reactive",        {}),
+            R(403,    "闪电箭",   "Lightning Bolt",   "proc",            {}),
             R(408345, "火焰新星", "Fire Nova",        "cdReady",         {mode = "st", cd = 10}),
         },
         -- Source: DungeonsForeverClass 1.60.1 (solo/off-DPS; no WoWSims healer DPS sim)
         restoration = {
-            R(408510, "水之护盾", "Water Shield",  "selfBuffMissing", {dur = 600, refresh = 20}),
+            R(408510, "水之护盾", "Water Shield",  "selfBuffMissing", {dur = 600, refresh = 20, anyOf = SHAMAN_SHIELDS}),
             R(8050,   "烈焰震击", "Flame Shock",   "debuffMissing",   {cd = 6, dur = 12, refresh = 2}),
             R(408345, "火焰新星", "Fire Nova",     "cdReady",         {mode = "aoe", cd = 10}),
             R(403,    "闪电箭",   "Lightning Bolt","filler",          {}),
@@ -325,7 +329,7 @@ RotationAdvisor.ROTATIONS = {
             R(1459,    "奥术智慧", "Arcane Intellect", "selfBuffMissing", {dur = 1800, refresh = 30}),
             R(6117,    "魔甲术",   "Mage Armor",       "selfBuffMissing", {dur = 1800, refresh = 30}),
             R(1449,    "魔爆术",   "Arcane Explosion", "filler",          {mode = "aoe"}),
-            R(5143,    "奥术飞弹", "Arcane Missiles",  "reactive",        {}),
+            R(5143,    "奥术飞弹", "Arcane Missiles",  "proc",            {}),
             R(12043,   "气定神闲", "Presence of Mind", "cdReady",         {cd = 180}),
             R(1326082, "奥术愤怒", "Arcane Wrath",     "cdReady",         {cd = 12}),
             R(2136,    "火焰冲击", "Fire Blast",       "cdReady",         {cd = 8}),
@@ -337,7 +341,7 @@ RotationAdvisor.ROTATIONS = {
         fire = {
             R(1459,    "奥术智慧", "Arcane Intellect", "selfBuffMissing", {dur = 1800, refresh = 30}),
             R(6117,    "魔甲术",   "Mage Armor",       "selfBuffMissing", {dur = 1800, refresh = 30}),
-            R(11366,   "炎爆术",   "Pyroblast",        "reactive",        {}),
+            R(11366,   "炎爆术",   "Pyroblast",        "proc",            {}),
             R(2120,    "烈焰风暴", "Flamestrike",      "cdReady",         {mode = "aoe", cd = 8}),
             R(11113,   "冲击波",   "Blast Wave",       "cdReady",         {mode = "aoe", cd = 30}),
             R(2136,    "火焰冲击", "Fire Blast",       "cdReady",         {cd = 8}),
@@ -349,7 +353,7 @@ RotationAdvisor.ROTATIONS = {
             R(1459,    "奥术智慧", "Arcane Intellect", "selfBuffMissing", {dur = 1800, refresh = 30}),
             R(168,     "霜甲术",   "Frost Armor",      "selfBuffMissing", {dur = 1800, refresh = 30}),
             R(120,     "冰锥术",   "Cone of Cold",     "cdReady",         {cd = 10}),
-            R(1240047, "冰枪术",   "Ice Lance",        "reactive",        {}),
+            R(1240047, "冰枪术",   "Ice Lance",        "proc",            {}),
             R(12472,   "急速冷却", "Cold Snap",        "cdReady",         {cd = 180}),
             R(10,      "暴风雪",   "Blizzard",         "filler",          {mode = "aoe"}),
             R(116,     "寒冰箭",   "Frostbolt",        "filler",          {}),
@@ -365,7 +369,7 @@ RotationAdvisor.ROTATIONS = {
             R(172,     "腐蚀术",   "Corruption",    "debuffMissing",   {dur = 18, refresh = 2}),
             R(980,     "痛苦灾祸", "Bane of Agony", "debuffMissing",   {dur = 24, refresh = 3}),
             R(18265,   "生命虹吸", "Siphon Life",   "debuffMissing",   {mode = "st", dur = 30, refresh = 3}),
-            R(686,     "暗影箭",   "Shadow Bolt",   "reactive",        {}),
+            R(686,     "暗影箭",   "Shadow Bolt",   "proc",            {}),
             R(6789,    "死亡缠绕", "Death Coil",    "cdReady",         {cd = 120}),
             R(1316697, "折磨",     "Wrack",         "filler",          {}),
             R(686,     "暗影箭",   "Shadow Bolt",   "filler",          {}),
@@ -579,12 +583,21 @@ local function ensureCompiledRules()
         if resolved then
             local castID = resolved.id
             local baseCD = readBaseCooldownSeconds(castID, rule.cd)
+            local groupAuraIDs
+            if type(rule.anyOf) == "table" and #rule.anyOf > 0 then
+                groupAuraIDs = {}
+                for _, gid in ipairs(rule.anyOf) do
+                    local fam = TalentSpecs.GetAllAuraIDs(gid, nil, idx)
+                    for sid in pairs(fam) do groupAuraIDs[sid] = true end
+                end
+            end
             compiledRules[#compiledRules + 1] = {
                 rule = rule,
                 castID = castID,
                 name = resolved.name,
                 icon = resolved.icon,
                 auraIDs = resolved.auraIDs,
+                groupAuraIDs = groupAuraIDs,
                 baseCD = baseCD,
             }
         end
@@ -822,6 +835,15 @@ local function checkSpellInRange(castID)
     return nil
 end
 
+local function findPlayerAuraInSet(idSet)
+    if not idSet or not C_UnitAuras or type(C_UnitAuras.GetPlayerAuraBySpellID) ~= "function" then return nil end
+    for sid in pairs(idSet) do
+        local ok, a = pcall(C_UnitAuras.GetPlayerAuraBySpellID, sid)
+        if ok and Safe.readable(a) and a ~= nil then return a end
+    end
+    return nil
+end
+
 local function isSelfBuffNeedingRefresh(entry, now)
     local rule = entry.rule
     local refresh = rule.refresh or 5
@@ -830,6 +852,8 @@ local function isSelfBuffNeedingRefresh(entry, now)
         if type(C_UnitAuras.GetPlayerAuraBySpellID) == "function" then
             local ok, a = pcall(C_UnitAuras.GetPlayerAuraBySpellID, entry.castID)
             if ok and Safe.readable(a) and a ~= nil then aura = a end
+            if not aura then aura = findPlayerAuraInSet(entry.auraIDs) end
+            if not aura then aura = findPlayerAuraInSet(entry.groupAuraIDs) end
         end
         if not aura and entry.name and type(C_UnitAuras.GetAuraDataBySpellName) == "function" then
             local ok, a = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", entry.name, "HELPFUL")
@@ -853,6 +877,14 @@ local function isSelfBuffNeedingRefresh(entry, now)
         end
     end
     local exp = shadowSelfBuff[rule.id]
+    if type(rule.anyOf) == "table" then
+        for _, gid in ipairs(rule.anyOf) do
+            local gexp = shadowSelfBuff[gid]
+            if Safe.finite(gexp) and (not Safe.finite(exp) or gexp > exp) then
+                exp = gexp
+            end
+        end
+    end
     if not Safe.finite(exp) then return true end
     return (exp - now) <= refresh
 end
@@ -1034,6 +1066,11 @@ function RotationAdvisor.Evaluate(slotSpellIDs, slotObjByID, slotObjByName)
                         pass = true
                         reason = overlay and "触发高亮" or "斩杀/可用"
                     end
+                elseif rule.when == "proc" then
+                    if overlay and usable ~= false then
+                        pass = true
+                        reason = "触发高亮"
+                    end
                 elseif rule.when == "selfBuffMissing" then
                     if usable ~= false and isSelfBuffNeedingRefresh(entry, now) then
                         pass = true
@@ -1087,7 +1124,12 @@ function RotationAdvisor.Evaluate(slotSpellIDs, slotObjByID, slotObjByName)
         end
     end
 
-    local chosen = (onlyHUD and hudBest) or globalBest
+    local chosen
+    if onlyHUD then
+        chosen = hudBest
+    else
+        chosen = globalBest
+    end
     lastRecommended = chosen
     return chosen, globalBest
 end
@@ -1459,7 +1501,7 @@ function RotationAdvisor.RefreshControls()
     end
     for i = 1, #attachedControls do
         attachedControls[i].lastPillLabel = nil
-        attachedControls[i].lastSwingBelow = nil
+        attachedControls[i].lastAnchorKey = nil
         styleControlWidget(attachedControls[i], lastRecommended)
     end
 end
@@ -1477,10 +1519,18 @@ local function installActionPressHooks()
     pressHooksInstalled = true
     local function recordAction(action)
         if not Safe.finite(action) or action <= 0 then return end
-        local api = C_ActionBar
-        local kind, id = Safe.call(api and api.GetActionInfo or GetActionInfo, action)
-        if Safe.readable(kind) and kind == "spell" and Safe.validID(id) then
+        local getInfo = (C_ActionBar and type(C_ActionBar.GetActionInfo) == "function" and C_ActionBar.GetActionInfo)
+            or (type(GetActionInfo) == "function" and GetActionInfo)
+        if type(getInfo) ~= "function" then return end
+        local kind, id = Safe.call2(getInfo, action)
+        if not Safe.readable(kind) then return end
+        if kind == "spell" and Safe.validID(id) then
             RotationAdvisor.NotifyIntentSpell(id)
+        elseif kind == "macro" and Safe.validID(id) and type(GetMacroSpell) == "function" then
+            local macroSpell = Safe.call(GetMacroSpell, id)
+            if Safe.validID(macroSpell) then
+                RotationAdvisor.NotifyIntentSpell(macroSpell)
+            end
         end
     end
     if type(_G.ActionButtonDown) == "function" then
@@ -1600,7 +1650,7 @@ local function commitCastToLedger(spellID, now)
                 prev.expires = now + rule.dur
                 prev.stacks = nextStacks
             end
-            if rule.when == "reactive" then
+            if rule.when == "reactive" or rule.when == "proc" then
                 overlayActive[spellID] = nil
                 overlayActive[rule.id] = nil
                 if spellName then overlayActive[spellName] = nil end

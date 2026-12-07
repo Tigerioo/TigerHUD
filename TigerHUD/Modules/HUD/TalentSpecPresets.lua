@@ -469,7 +469,7 @@ TalentSpecs.PRESETS = {
             zone4 = {
                 S(19574, "狂野怒火", "Bestial Wrath"),
                 S(3045, "急速射击", "Rapid Fire"),
-                S(1293527, "召唤雄鹰", "Call Hawk"),
+                S(1293527, "召唤雄鹰", "Summon Hawk"),
                 S(1130, "猎人印记", "Hunter's Mark"),
                 S(136, "治疗宠物", "Mend Pet"),
             },
@@ -502,14 +502,14 @@ TalentSpecs.PRESETS = {
             zone3 = {
                 S(19434, "瞄准射击", "Aimed Shot"),
                 S(2643, "多重射击", "Multi-Shot"),
-                S(1310786, "狙击", "Snipe"),
+                S(1310786, "狙击", "Sniper Shot"),
                 S(3044, "奥术射击", "Arcane Shot"),
                 S(1978, "毒蛇钉刺", "Serpent Sting"),
             },
             zone4 = {
                 S(3045, "急速射击", "Rapid Fire"),
                 S(1130, "猎人印记", "Hunter's Mark"),
-                S(1293527, "召唤雄鹰", "Call Hawk"),
+                S(1293527, "召唤雄鹰", "Summon Hawk"),
                 S(1510, "乱射", "Volley"),
                 S(136, "治疗宠物", "Mend Pet"),
             },
@@ -1041,13 +1041,13 @@ TalentSpecs.PRESETS = {
                 S(10, "暴风雪", "Blizzard"),
             },
             zone4 = {
-                S(12472, "冰冷血脉", "Icy Veins"),
-                S(11958, "急速冷却", "Cold Snap"),
+                S(12472, "急速冷却", "Cold Snap"),
                 S(12051, "唤醒", "Evocation"),
                 S(1449, "魔爆术", "Arcane Explosion"),
                 S(475, "解除次级诅咒", "Remove Lesser Curse"),
             },
             zone5 = {
+                S(11958, "寒冰屏障", "Ice Block"),
                 S(11426, "寒冰护体", "Ice Barrier"),
                 S(1953, "闪现术", "Blink"),
                 S(1463, "法力护盾", "Mana Shield"),
@@ -1071,14 +1071,14 @@ TalentSpecs.PRESETS = {
             },
             zone2 = {
                 S(172, "腐蚀术", "Corruption", "debuff"),
-                S(980, "痛苦诅咒", "Curse of Agony", "debuff"),
+                S(980, "痛苦灾祸", "Bane of Agony", "debuff"),
                 S(18265, "生命虹吸", "Siphon Life", "debuff"),
                 S(348, "献祭", "Immolate", "debuff"),
                 S(1490, "元素诅咒", "Curse of the Elements", "debuff"),
             },
             zone3 = {
                 S(172, "腐蚀术", "Corruption"),
-                S(980, "痛苦诅咒", "Curse of Agony"),
+                S(980, "痛苦灾祸", "Bane of Agony"),
                 S(686, "暗影箭", "Shadow Bolt"),
                 S(689, "吸取生命", "Drain Life"),
                 S(1120, "吸取灵魂", "Drain Soul"),
@@ -1112,7 +1112,7 @@ TalentSpecs.PRESETS = {
             zone2 = {
                 S(172, "腐蚀术", "Corruption", "debuff"),
                 S(348, "献祭", "Immolate", "debuff"),
-                S(980, "痛苦诅咒", "Curse of Agony", "debuff"),
+                S(980, "痛苦灾祸", "Bane of Agony", "debuff"),
                 S(1490, "元素诅咒", "Curse of the Elements", "debuff"),
             },
             zone3 = {
