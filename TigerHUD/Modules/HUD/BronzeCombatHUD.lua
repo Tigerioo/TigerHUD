@@ -1,0 +1,1943 @@
+-- Independent, per-character Bronze 6-Zone Dynamic Combat HUD core.
+-- Zones 3/4/5/6 (Core Rotation, Spec/Tactical, Defensives, Control/Interrupts) live here,
+-- strictly bounded to the 286px Player/Target Health Bars with dynamic icon sizing (0..8 slots per zone).
+-- Zone 1 (Self Buffs & Procs) docks via BuffMonitor; Zone 2 (Target Debuffs) docks via TargetDebuffZone.
+-- Native frame bridging, action key reflection, and class-specific attachments
+-- are delegated to HUDNativeBridge, HUDKeyBindings, TalentSpecs, and ClassPlugins.
+local _, toolbox = ...
+local Safe = toolbox.Safe
+local Events = toolbox.Events
+local DB = toolbox.DB
+local ClassInfo = toolbox.ClassInfo
+local LayoutEdit = toolbox.LayoutEdit
+local NativeBridge = toolbox.HUDNativeBridge
+local KeyBindings = toolbox.HUDKeyBindings
+local ClassPlugins = toolbox.ClassPlugins
+local TalentSpecs = toolbox.TalentSpecs
+local RotationAdvisor = toolbox.RotationAdvisor
+
+local driver = CreateFrame("Frame")
+local hud, character, dataError, unlocked, pendingInit, dragging, pendingDragStop
+local SLOT_COUNT = 16
+local MAX_PER_ZONE = 8
+local MEDIA = toolbox.Media.BRONZE_DIR
+
+-- 4 Dynamic Action Zones anchored strictly to the 286px Player/Target HP bars:
+--   Zone 3 (Left-Mid):    Core Rotation         (max 54px, min 32px, bottom at y=59 -> 5px above Player HP)
+--   Zone 4 (Right-Mid):   Spec / Burst / Tact   (max 54px, min 32px, bottom at y=59 -> 5px above Target HP)
+--   Zone 5 (Left-Bottom): Defensives / Survival (max 40px, min 28px, top at y=117   -> 5px below Player HP)
+--   Zone 6 (Right-Bottom):Control / Interrupt   (max 40px, min 28px, top at y=117   -> 5px below Target HP)
+local ACTION_ZONES = {
+    {key = "zone3", side = "left",  maxSize = 54, minSize = 32, anchor = "bottom", yRef = 59,  xBase = 15,  xShaman = -15},
+    {key = "zone4", side = "right", maxSize = 54, minSize = 32, anchor = "bottom", yRef = 59,  xBase = 419, xShaman = 449},
+    {key = "zone5", side = "left",  maxSize = 40, minSize = 28, anchor = "top",    yRef = 117, xBase = 15,  xShaman = -15},
+    {key = "zone6", side = "right", maxSize = 40, minSize = 28, anchor = "top",    yRef = 117, xBase = 419, xShaman = 449},
+}
+
+local LEGACY_TO_ZONE = {
+    [1]  = {"zone3", 1}, [2]  = {"zone3", 2}, [3]  = {"zone3", 3}, [4]  = {"zone3", 4}, [15] = {"zone3", 5},
+    [5]  = {"zone4", 1}, [6]  = {"zone4", 2}, [7]  = {"zone4", 3}, [8]  = {"zone4", 4}, [16] = {"zone4", 5},
+    [9]  = {"zone5", 1}, [10] = {"zone5", 2}, [11] = {"zone5", 3},
+    [12] = {"zone6", 1}, [13] = {"zone6", 2}, [14] = {"zone6", 3},
+}
+
+local function notify()
+    if type(toolbox.hudChanged) == "function" then pcall(toolbox.hudChanged) end
+end
+
+local function validSlot(value)
+    if not Safe.readable(value) then return false end
+    return value == nil or Safe.validID(value)
+end
+
+local function sanitizeZoneList(list)
+    local out = {}
+    if type(list) ~= "table" then return out end
+    for i = 1, MAX_PER_ZONE do
+        local v = list[i]
+        if Safe.validID(v) then out[#out + 1] = v end
+    end
+    return out
+end
+
+local function detectCurrentSpec()
+    local cls = Safe.playerClass() or "WARRIOR"
+    if TalentSpecs and type(TalentSpecs.DetectSpec) == "function" then
+        return TalentSpecs.DetectSpec(cls)
+    end
+    return cls .. ":default", 0, "通用", {0, 0, 0}
+end
+
+local function syncLegacyMirror(entry, spec)
+    if not entry or not spec then return end
+    if type(entry.slots) ~= "table" then entry.slots = {} end
+    for i = 1, SLOT_COUNT do entry.slots[i] = nil end
+    for legacyIdx, map in pairs(LEGACY_TO_ZONE) do
+        local zlist = spec[map[1]]
+        if type(zlist) == "table" and Safe.validID(zlist[map[2]]) then
+            entry.slots[legacyIdx] = zlist[map[2]]
+        end
+    end
+end
+
+local function hasAnyLegacySlot(slots)
+    if type(slots) ~= "table" then return false end
+    for i = 1, SLOT_COUNT do
+        if Safe.validID(slots[i]) then return true end
+    end
+    return false
+end
+
+local function fillSpecFromPresets(spec, cls, specKey, filterLearned)
+    if not TalentSpecs or type(TalentSpecs.ResolveZonePresets) ~= "function" then return nil end
+    local resolved = TalentSpecs.ResolveZonePresets(cls, specKey, filterLearned)
+    for _, zk in ipairs({"zone2", "zone3", "zone4", "zone5", "zone6"}) do
+        local arr = {}
+        for _, item in ipairs(resolved[zk] or {}) do
+            if Safe.validID(item.id) and #arr < MAX_PER_ZONE then
+                arr[#arr + 1] = item.id
+            end
+        end
+        spec[zk] = arr
+    end
+    return resolved
+end
+
+local function ensureActiveSpec(entry)
+    if not entry then return nil, nil end
+    if type(entry.specs) ~= "table" then entry.specs = {} end
+    local cls = Safe.playerClass() or "WARRIOR"
+    local specKey, specIdx, specName = detectCurrentSpec()
+    local spec = entry.specs[specKey]
+    local filterLearned = DB and DB.Get("hud", "zoneAutoFilterLearned", true) == true
+
+    if type(spec) ~= "table" then
+        spec = {
+            zone2 = {}, zone3 = {}, zone4 = {}, zone5 = {}, zone6 = {},
+            customized = false,
+        }
+        entry.specs[specKey] = spec
+
+        -- Zero-loss automatic migration from v1 16-slot layout (e.g. 陌上猛虎's 10 Warrior spells)
+        if entry.zoneVersion ~= 2 and hasAnyLegacySlot(entry.slots) then
+            local order = {1, 2, 3, 4, 15, 5, 6, 7, 8, 16, 9, 10, 11, 12, 13, 14}
+            local seen = {}
+            for _, legacyIdx in ipairs(order) do
+                local id = entry.slots[legacyIdx]
+                if Safe.validID(id) and not seen[id] then
+                    seen[id] = true
+                    local targetZone = (TalentSpecs and TalentSpecs.ClassifyLegacySpell)
+                        and TalentSpecs.ClassifyLegacySpell(cls, specKey, id, legacyIdx)
+                        or "zone3"
+                    local zlist = spec[targetZone]
+                    if type(zlist) == "table" and #zlist < MAX_PER_ZONE then
+                        zlist[#zlist + 1] = id
+                    else
+                        -- Overflow safeguard: never drop a legacy spell
+                        for _, fb in ipairs({"zone3", "zone4", "zone5", "zone6"}) do
+                            if #spec[fb] < MAX_PER_ZONE then
+                                spec[fb][#spec[fb] + 1] = id
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+            -- Populate Zone 2 (Target Debuffs) cleanly from learned spec presets
+            if TalentSpecs and type(TalentSpecs.ResolveZonePresets) == "function" then
+                local resolved = TalentSpecs.ResolveZonePresets(cls, specKey, filterLearned)
+                for _, item in ipairs(resolved.zone2 or {}) do
+                    if Safe.validID(item.id) and #spec.zone2 < MAX_PER_ZONE then
+                        spec.zone2[#spec.zone2 + 1] = item.id
+                    end
+                end
+                -- Also append learned proc buffs into Zone 1 while preserving existing buffWatch items
+                if type(toolbox.setBuffWatchFromPreset) == "function" and resolved.zone1 and #resolved.zone1 > 0 then
+                    pcall(toolbox.setBuffWatchFromPreset, resolved.zone1, true)
+                end
+            end
+            spec.customized = true
+        else
+            -- Fresh character or first time in this spec: auto-populate learned-only spec presets
+            local resolved = fillSpecFromPresets(spec, cls, specKey, filterLearned)
+            if resolved and resolved.zone1 and #resolved.zone1 > 0
+                and type(toolbox.getBuffWatchList) == "function"
+                and type(toolbox.setBuffWatchFromPreset) == "function" then
+                local existingBuffs = Safe.call(toolbox.getBuffWatchList)
+                if type(existingBuffs) == "table" and #existingBuffs == 0 then
+                    pcall(toolbox.setBuffWatchFromPreset, resolved.zone1, false)
+                end
+            end
+        end
+    else
+        for _, zk in ipairs({"zone2", "zone3", "zone4", "zone5", "zone6"}) do
+            spec[zk] = sanitizeZoneList(spec[zk])
+        end
+    end
+
+    entry.zoneVersion = 2
+    entry.activeSpecKey = specKey
+    syncLegacyMirror(entry, spec)
+    return spec, specKey, specIdx, specName
+end
+
+local function initData()
+    character, dataError = nil, nil
+    local db, guid = DB.GetAccount(), Safe.playerGUID()
+    if type(db) ~= "table" or not guid then dataError = "角色数据暂不可用"; return end
+    if db.hud == nil then db.hud = {version = 1, characters = {}} end
+    if type(db.hud) ~= "table" or db.hud.version ~= 1 or type(db.hud.characters) ~= "table" then
+        dataError = "HUD 数据版本不兼容"; return
+    end
+    local entry = db.hud.characters[guid]
+    if entry == nil then
+        entry = {enabled = false, slots = {}}
+        db.hud.characters[guid] = entry
+    end
+    if type(entry) ~= "table" or type(entry.enabled) ~= "boolean" or type(entry.slots) ~= "table" then
+        dataError = "HUD 数据不可用"; return
+    end
+    for i = 1, SLOT_COUNT do
+        if not validSlot(entry.slots[i]) then dataError = "HUD 技能数据不可用"; return end
+    end
+    if (entry.x ~= nil and not Safe.finite(entry.x)) or (entry.y ~= nil and not Safe.finite(entry.y)) then
+        dataError = "HUD 位置数据不可用"; return
+    end
+    character = entry
+    ensureActiveSpec(character)
+end
+
+local function currentData()
+    if not character then initData() end
+    if not character then return nil, dataError or "角色数据暂不可用" end
+    local db, guid = DB.GetAccount(), Safe.playerGUID()
+    if type(db) ~= "table" or type(db.hud) ~= "table" or type(db.hud.characters) ~= "table"
+        or not guid or db.hud.characters[guid] ~= character then return nil, "角色数据暂不可用" end
+    return character
+end
+
+local function getBridgeState()
+    return hud, character and character.enabled == true
+end
+
+local function getKeyState()
+    return hud, character and character.slots, validSlot
+end
+
+local function updateNativeFrames(replace, keepCast)
+    return NativeBridge.update(hud, getBridgeState, replace, keepCast)
+end
+
+function toolbox.getHUDConfig()
+    local config, err = currentData()
+    if not config then return nil, err end
+    local spec, specKey = ensureActiveSpec(config)
+    local copy = {
+        enabled = config.enabled,
+        unlocked = not not unlocked,
+        nativeFrameNotice = NativeBridge.getNotice(),
+        specKey = specKey,
+        slots = {},
+    }
+    for i = 1, SLOT_COUNT do copy.slots[i] = config.slots[i] end
+    if spec then
+        copy.zones = {
+            zone2 = sanitizeZoneList(spec.zone2),
+            zone3 = sanitizeZoneList(spec.zone3),
+            zone4 = sanitizeZoneList(spec.zone4),
+            zone5 = sanitizeZoneList(spec.zone5),
+            zone6 = sanitizeZoneList(spec.zone6),
+        }
+    end
+    return copy
+end
+
+function toolbox.getHUDZones()
+    local config, err = currentData()
+    if not config then return nil, err end
+    local spec, specKey, specIdx, specName = ensureActiveSpec(config)
+    local z1 = (type(toolbox.getBuffWatchList) == "function" and Safe.call(toolbox.getBuffWatchList)) or {}
+    return {
+        classToken = Safe.playerClass() or "WARRIOR",
+        specKey = specKey,
+        specIndex = specIdx,
+        specName = specName,
+        specLabel = TalentSpecs and TalentSpecs.GetSpecLabel(specKey) or specKey,
+        align = DB and DB.Get("hud", "zoneAlign", "towardCenter") or "towardCenter",
+        customized = spec and spec.customized == true or false,
+        zones = {
+            zone1 = z1,
+            zone2 = spec and sanitizeZoneList(spec.zone2) or {},
+            zone3 = spec and sanitizeZoneList(spec.zone3) or {},
+            zone4 = spec and sanitizeZoneList(spec.zone4) or {},
+            zone5 = spec and sanitizeZoneList(spec.zone5) or {},
+            zone6 = spec and sanitizeZoneList(spec.zone6) or {},
+        },
+    }
+end
+
+local function font(parent, template)
+    local value = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
+    value:SetJustifyH("CENTER")
+    return value
+end
+
+local function background(parent, r, g, b, a)
+    local texture = parent:CreateTexture(nil, "BACKGROUND")
+    texture:SetAllPoints()
+    texture:SetColorTexture(r, g, b, a)
+    return texture
+end
+
+local function createCompactResource(parent, width)
+    local holder = CreateFrame("Frame", nil, parent)
+    holder:SetSize(width, 20)
+    holder:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    holder:EnableMouse(false)
+
+    local outer = holder:CreateTexture(nil, "BACKGROUND")
+    outer:SetAllPoints()
+    outer:SetColorTexture(0.02, 0.02, 0.02, 0.96)
+
+    local inner = holder:CreateTexture(nil, "BACKGROUND", nil, 1)
+    inner:SetPoint("TOPLEFT", 1, -1)
+    inner:SetPoint("BOTTOMRIGHT", -1, 1)
+    inner:SetColorTexture(0.10, 0.09, 0.08, 0.92)
+
+    local fill = CreateFrame("StatusBar", nil, holder)
+    fill:SetPoint("TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMRIGHT", -1, 1)
+    fill:EnableMouse(false)
+    fill:SetStatusBarTexture(MEDIA .. "BarFill.tga")
+    fill:SetStatusBarColor(1, 0.85, 0.25, 1)
+    fill:SetMinMaxValues(0, 1)
+    fill:SetValue(0)
+    holder.fill = fill
+
+    -- Subtle top sheen highlight (WeakAuras / Lulu polish)
+    local sheen = fill:CreateTexture(nil, "ARTWORK", nil, 2)
+    sheen:SetPoint("TOPLEFT", fill, "TOPLEFT", 0, 0)
+    sheen:SetPoint("TOPRIGHT", fill, "TOPRIGHT", 0, 0)
+    sheen:SetHeight(6)
+    sheen:SetColorTexture(1, 1, 1, 0.08)
+
+    local overlay = CreateFrame("Frame", nil, holder)
+    overlay:SetAllPoints(holder)
+    overlay:EnableMouse(false)
+    if type(fill.GetFrameLevel) == "function" then
+        overlay:SetFrameLevel(fill:GetFrameLevel() + 2)
+    end
+    holder.value = font(overlay, "NumberFontNormal")
+    holder.value:SetPoint("CENTER", overlay, "CENTER", 0, 0)
+    holder.value:SetShadowColor(0, 0, 0, 1)
+    holder.value:SetShadowOffset(1, -1)
+    holder.value:SetText("—")
+
+    -- Inline bidirectional CC alert banner (only visible while self or target is CC'd)
+    local ccBanner = CreateFrame("Frame", nil, holder)
+    ccBanner:SetPoint("TOPLEFT", 1, -1)
+    ccBanner:SetPoint("BOTTOMRIGHT", -1, 1)
+    if type(overlay.GetFrameLevel) == "function" then
+        ccBanner:SetFrameLevel(overlay:GetFrameLevel() + 4)
+    end
+    local ccBg = ccBanner:CreateTexture(nil, "BACKGROUND")
+    ccBg:SetAllPoints()
+    ccBg:SetColorTexture(0.62, 0.12, 0.12, 0.96)
+    local ccTxt = ccBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ccTxt:SetPoint("CENTER", 0, 0)
+    ccTxt:SetShadowColor(0, 0, 0, 1)
+    ccTxt:SetShadowOffset(1, -1)
+    ccBanner.bg, ccBanner.text = ccBg, ccTxt
+    ccBanner:Hide()
+    holder.ccBanner = ccBanner
+
+    return holder
+end
+
+-- Luxthos / Lulu WA Unified Equal-Height Dual-Wing Row Layout:
+-- Keeps both wings (Zone 3 + Zone 4, or Zone 5 + Zone 6) at identical icon height S,
+-- separated by a crisp center divider gap and symmetrically centered within totalW.
+local function computeMonitorRowLayout(nLeft, nRight, totalW, maxSize, minSize, gap, midGap)
+    local total = nLeft + nRight
+    if total <= 0 then return maxSize, {}, {}, nil end
+    local hasBoth = (nLeft > 0 and nRight > 0)
+    local gapsW = (nLeft > 1 and (nLeft - 1) * gap or 0)
+        + (nRight > 1 and (nRight - 1) * gap or 0)
+        + (hasBoth and midGap or 0)
+    local avail = totalW - gapsW
+    local size = math.floor(avail / total)
+    if size > maxSize then size = maxSize end
+    if size < minSize then size = minSize end
+
+    local leftW = nLeft > 0 and (nLeft * size + (nLeft - 1) * gap) or 0
+    local rightW = nRight > 0 and (nRight * size + (nRight - 1) * gap) or 0
+    local usedW = leftW + rightW + (hasBoth and midGap or 0)
+    local startX = math.floor((totalW - usedW) / 2 + 0.5)
+
+    local leftPos, rightPos = {}, {}
+    for i = 1, nLeft do
+        leftPos[i] = startX + (i - 1) * (size + gap)
+    end
+    local rightStart = startX + leftW + (hasBoth and midGap or 0)
+    for i = 1, nRight do
+        rightPos[i] = rightStart + (i - 1) * (size + gap)
+    end
+    local divX = hasBoth and (startX + leftW + math.floor(midGap / 2)) or nil
+    return size, leftPos, rightPos, divX
+end
+
+local function computeTopStripHeight(mode)
+    if mode ~= "monitorOnly" then return 0 end
+    if DB and DB.Get("hud", "showClassPlugins", true) == false then return 0 end
+    local cls = Safe.playerClass()
+    if cls == "SHAMAN" then return 30 end
+    if cls == "ROGUE" or cls == "DRUID" then return 10 end
+    return 0
+end
+
+local function getActiveMode()
+    if hud and (hud.activeMode == "fullBronze" or hud.activeMode == "monitorOnly") then
+        return hud.activeMode
+    end
+    if DB and type(DB.GetHUDMode) == "function" then
+        local m = DB.GetHUDMode()
+        if m == "fullBronze" or m == "monitorOnly" then return m end
+    end
+    return "fullBronze"
+end
+
+function toolbox.getHUDAuraDockSpec(side)
+    local mode = getActiveMode()
+    if mode == "monitorOnly" then
+        local monW = (DB and DB.Get("hud", "monitorWidth", 376)) or 376
+        local midGap = 8
+        local halfW = math.floor((monW - midGap) / 2)
+        local topStrip = computeTopStripHeight("monitorOnly")
+        return {
+            width = halfW,
+            x = (side == "right") and (halfW + midGap) or 0,
+            y = topStrip + 4,
+            maxSize = 34,
+            minSize = 24,
+            flatSkin = true,
+        }
+    end
+    local isShaman = Safe.playerClass() == "SHAMAN"
+    return {
+        width = TalentSpecs and TalentSpecs.ZONE_WIDTH or 286,
+        x = (side == "right") and (isShaman and 449 or 419) or (isShaman and -15 or 15),
+        y = 1,
+        maxSize = 46,
+        minSize = 30,
+        flatSkin = false,
+    }
+end
+
+local function healthBar(parent, unit, x)
+    local panel = CreateFrame("Frame", nil, parent)
+    panel:SetSize(286, 48)
+    panel:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -64)
+    panel:EnableMouse(false)
+    local back = panel:CreateTexture(nil, "BACKGROUND")
+    back:SetAllPoints()
+    back:SetTexture(MEDIA .. "BarPanel.tga")
+    local bar = CreateFrame("StatusBar", nil, panel)
+    bar:SetSize(276, 40)
+    bar:SetPoint(unit == "player" and "RIGHT" or "LEFT", panel, unit == "player" and "RIGHT" or "LEFT", unit == "player" and -5 or 5, 0)
+    bar:EnableMouse(false)
+    bar:SetStatusBarTexture(MEDIA .. "BarFill.tga")
+    bar:SetStatusBarColor(1, 1, 1, 1)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0)
+
+    local textLayer = bar
+    if type(CreateUnitHealPredictionCalculator) == "function"
+        and type(UnitGetDetailedHealPrediction) == "function"
+        and Enum and Enum.UnitIncomingHealClampMode
+        and type(Enum.UnitIncomingHealClampMode.MissingHealth) == "number" then
+        local prediction, layer
+        local ok = pcall(function()
+            local calculator = CreateUnitHealPredictionCalculator()
+            calculator:SetIncomingHealClampMode(Enum.UnitIncomingHealClampMode.MissingHealth)
+            calculator:SetIncomingHealOverflowPercent(1)
+            local filled = bar:GetStatusBarTexture()
+            if not filled then error("health texture unavailable") end
+            prediction = CreateFrame("StatusBar", nil, bar)
+            prediction:EnableMouse(false)
+            prediction:SetPoint("TOPLEFT", filled, "TOPRIGHT")
+            prediction:SetPoint("BOTTOMLEFT", filled, "BOTTOMRIGHT")
+            prediction:SetWidth(276)
+            prediction:SetStatusBarTexture(MEDIA .. "BarFill.tga")
+            prediction:SetStatusBarColor(0.35, 1, 0.55, 0.65)
+            prediction:SetMinMaxValues(0, 1)
+            prediction:SetValue(0)
+            layer = CreateFrame("Frame", nil, bar)
+            layer:EnableMouse(false)
+            layer:SetAllPoints(bar)
+            layer:SetFrameLevel(prediction:GetFrameLevel() + 1)
+            bar.healPrediction, bar.healCalculator = prediction, calculator
+        end)
+        if ok then textLayer = layer
+        elseif prediction then pcall(prediction.Hide, prediction) end
+    end
+
+    local caption = font(textLayer, "GameFontHighlightSmall")
+    caption:SetPoint(unit == "player" and "LEFT" or "RIGHT", bar, unit == "player" and "LEFT" or "RIGHT", unit == "player" and 8 or -8, 0)
+    caption:SetWidth(96)
+    caption:SetJustifyH(unit == "player" and "LEFT" or "RIGHT")
+    if type(caption.SetWordWrap) == "function" then caption:SetWordWrap(false) end
+    if type(caption.SetMaxLines) == "function" then caption:SetMaxLines(1) end
+    caption:SetText(unit == "target" and "" or "—")
+    caption:SetShadowColor(0, 0, 0, 1)
+    caption:SetShadowOffset(1, -1)
+    bar.nameLabel = caption
+
+    bar.text = font(textLayer)
+    bar.text:SetPoint(unit == "player" and "RIGHT" or "LEFT", bar,
+        unit == "player" and "RIGHT" or "LEFT", unit == "player" and -10 or 10, 0)
+    bar.text:SetText(unit == "target" and "" or "—")
+
+    local level = font(textLayer, "GameFontNormalSmall")
+    level:SetPoint(unit == "player" and "TOPLEFT" or "TOPRIGHT", bar,
+        unit == "player" and "TOPLEFT" or "TOPRIGHT", unit == "player" and 5 or -5, -1)
+    level:SetText("")
+    level:SetShadowColor(0, 0, 0, 1)
+    level:SetShadowOffset(1, -1)
+    bar.levelLabel = level
+
+    if bar.healPrediction then
+        local amount = font(textLayer, "GameFontHighlightSmall")
+        amount:SetPoint("CENTER", bar, "CENTER", 0, 0)
+        amount:SetWidth(80)
+        amount:SetTextColor(0.72, 1, 0.75, 1)
+        amount:SetShadowColor(0, 0, 0, 1)
+        amount:SetShadowOffset(1, -1)
+        amount:SetText("")
+        bar.healAmount = amount
+    end
+
+    local button = CreateFrame("Button", nil, panel, "SecureUnitButtonTemplate")
+    button:SetAllPoints(panel)
+    button:EnableMouse(true)
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button:SetAttribute("*type1", "target")
+    button:SetAttribute("*type2", "togglemenu")
+    button:SetAttribute("unit", unit)
+    if unit == "target" then RegisterUnitWatch(button) end
+    bar.clickButton = button
+    return bar
+end
+
+local function resource(parent, x)
+    local holder = CreateFrame("Frame", nil, parent)
+    holder:SetSize(110, 110)
+    holder:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -33)
+    holder:EnableMouse(false)
+    local empty = holder:CreateTexture(nil, "BACKGROUND")
+    empty:SetAllPoints()
+    empty:SetTexture(MEDIA .. "OrbFill.tga")
+    empty:SetVertexColor(0.18, 0.18, 0.18, 0.85)
+    local fill = CreateFrame("StatusBar", nil, holder)
+    fill:SetAllPoints(holder)
+    fill:EnableMouse(false)
+    fill:SetOrientation("VERTICAL")
+    if type(fill.SetRotatesTexture) == "function" then fill:SetRotatesTexture(false) end
+    fill:SetStatusBarTexture(MEDIA .. "OrbFill.tga")
+    fill:SetStatusBarColor(1, 1, 1, 1)
+    fill:SetMinMaxValues(0, 1)
+    fill:SetValue(0)
+    holder.fill = fill
+    local texture = fill:GetStatusBarTexture()
+    if texture and type(holder.CreateMaskTexture) == "function" and type(texture.AddMaskTexture) == "function" then
+        local mask = holder:CreateMaskTexture()
+        mask:SetAllPoints(holder)
+        mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        texture:AddMaskTexture(mask)
+        holder.mask = mask
+    end
+    local overlay = CreateFrame("Frame", nil, holder)
+    overlay:SetAllPoints(holder)
+    overlay:EnableMouse(false)
+    if type(overlay.SetFrameLevel) == "function" and type(fill.GetFrameLevel) == "function" then
+        overlay:SetFrameLevel(fill:GetFrameLevel() + 1)
+    end
+    local rim = overlay:CreateTexture(nil, "OVERLAY")
+    rim:SetAllPoints()
+    rim:SetTexture(MEDIA .. "OrbRing.tga")
+    holder.value = font(overlay, "GameFontHighlight")
+    if type(holder.value.GetFont) == "function" and type(holder.value.SetFont) == "function" then
+        local path, size, flags = holder.value:GetFont()
+        if Safe.readable(path) and type(path) == "string" and Safe.finite(size) then
+            pcall(holder.value.SetFont, holder.value, path, (size + 4) * 1.5, flags)
+        end
+    end
+    holder.value:SetPoint("CENTER")
+    holder.value:SetText("—")
+    return holder
+end
+
+local function percent(current, maximum)
+    if not Safe.finite(current) or not Safe.finite(maximum) or maximum <= 0 then return "—" end
+    return string.format("%d%%", math.max(0, math.min(100, math.floor(current / maximum * 100 + 0.5))))
+end
+
+local function healthPercentText(label, unit, current, maximum)
+    local visible = percent(current, maximum)
+    local curve = CurveConstants and CurveConstants.ScaleTo100
+    if visible == "—" and curve and type(UnitHealthPercent) == "function" and type(label.SetFormattedText) == "function" then
+        local ok = pcall(function() label:SetFormattedText("%.0f%%", UnitHealthPercent(unit, true, curve)) end)
+        if ok then return end
+    end
+    label:SetText(visible)
+end
+
+local function powerPercentText(label, powerType, current, maximum)
+    local visible = percent(current, maximum)
+    if visible ~= "—" then visible = visible:sub(1, -2) end
+    local curve = CurveConstants and CurveConstants.ScaleTo100
+    if visible == "—" and curve and type(UnitPowerPercent) == "function" and type(label.SetFormattedText) == "function" then
+        local ok = pcall(function() label:SetFormattedText("%.0f", UnitPowerPercent("player", powerType, false, curve)) end)
+        if ok then return end
+    end
+    label:SetText(visible)
+end
+
+local function validColor(r, g, b)
+    return Safe.finite(r) and Safe.finite(g) and Safe.finite(b)
+        and r >= 0 and r <= 1 and g >= 0 and g <= 1 and b >= 0 and b <= 1
+end
+
+local function unitClassColor(unit)
+    if Safe.call(UnitIsPlayer, unit) ~= true then return 0.55, 0.55, 0.55 end
+    local _, token = Safe.call2(UnitClass, unit)
+    if not Safe.readable(token) or type(token) ~= "string" then return 0.55, 0.55, 0.55 end
+    return ClassInfo.colorForClass(token)
+end
+
+local function applySelectionColor(bar, unit)
+    if type(UnitSelectionColor) == "function" then
+        local ok, r, g, b = pcall(UnitSelectionColor, unit)
+        if ok and (not Safe.readable(r) or not Safe.readable(g) or not Safe.readable(b) or validColor(r, g, b)) then
+            if pcall(bar.SetStatusBarColor, bar, r, g, b, 1) then return true end
+        end
+    end
+    local reaction = Safe.call(UnitReaction, unit, "player")
+    local colors = FACTION_BAR_COLORS
+    if not Safe.finite(reaction) or reaction ~= math.floor(reaction) or not Safe.tableOK(colors) then return false end
+    local ok, r, g, b = pcall(function()
+        local color = colors[reaction]
+        if color then return color.r, color.g, color.b end
+    end)
+    if ok and validColor(r, g, b) then
+        bar:SetStatusBarColor(r, g, b, 1)
+        return true
+    end
+    return false
+end
+
+local function showOwnSurname()
+    local getter = type(GetCVarBool) == "function" and GetCVarBool or (C_CVar and C_CVar.GetCVarBool)
+    return Safe.call(getter, "UnitSurnameOwn") == true
+end
+
+local function updateUnitName(label, unit)
+    local name, second = Safe.call2(UnitFullName, unit)
+    if Safe.readable(name) and (type(name) ~= "string" or name == "") then
+        name, second = Safe.call2(UnitName, unit)
+    end
+    if unit == "player" and not showOwnSurname() then
+        local getter = NameUtil and NameUtil.GetUnitFirstName
+        if type(getter) == "function" then
+            local ok, first = pcall(getter, unit)
+            if ok and not Safe.readable(first) then label:SetText("未知"); return
+            elseif ok and type(first) == "string" and first ~= "" then label:SetText(first); return end
+        end
+        if not Safe.readable(name) or type(name) ~= "string" or name == "" then label:SetText("未知"); return end
+        local ok, separator = pcall(function()
+            return Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR
+        end)
+        if not ok or not Safe.readable(separator) or type(separator) ~= "string" or separator == "" then
+            label:SetText("未知"); return
+        end
+        local index = name:find(separator, 1, true)
+        if index == 1 then label:SetText("未知"); return end
+        if index then name = name:sub(1, index - 1) end
+        label:SetText(name)
+        return
+    end
+    if not Safe.readable(name) then
+        if not pcall(label.SetText, label, name) then label:SetText("未知") end
+        return
+    end
+    if type(name) ~= "string" or name == "" then label:SetText("未知"); return end
+    if (unit ~= "player" or showOwnSurname())
+        and Safe.readable(second) and type(second) == "string" and second ~= "" then
+        name = name .. " " .. second
+    end
+    label:SetText(name)
+end
+
+local function clearHealthPrediction(bar)
+    if bar.healPrediction then pcall(bar.healPrediction.SetValue, bar.healPrediction, 0) end
+    if bar.healAmount then bar.healAmount:SetText("") end
+end
+
+local function updateHealthPrediction(bar, unit)
+    local prediction, calculator = bar.healPrediction, bar.healCalculator
+    if not prediction or not calculator then return end
+    local ok, own, maximum, raw = pcall(function()
+        UnitGetDetailedHealPrediction(unit, "player", calculator)
+        local _, fromPlayer = calculator:GetIncomingHeals()
+        local rawVal
+        if type(calculator.GetTotalIncomingHealsFromHealer) == "function" then
+            rawVal = calculator:GetTotalIncomingHealsFromHealer()
+        end
+        return fromPlayer, calculator:GetMaximumHealth(), rawVal
+    end)
+    if not ok then clearHealthPrediction(bar); return end
+    if not pcall(function() prediction:SetMinMaxValues(0, maximum); prediction:SetValue(own) end) then
+        clearHealthPrediction(bar)
+        return
+    end
+    if bar.healAmount then
+        if Safe.finite(raw) and raw > 0 then bar.healAmount:SetText("+" .. tostring(math.floor(raw + 0.5)))
+        else bar.healAmount:SetText("") end
+    end
+end
+
+local function updateHealth(bar, unit)
+    local present = Safe.call2(UnitExists, unit)
+    if not Safe.readable(present) or present ~= true then
+        clearHealthPrediction(bar)
+        bar:SetStatusBarColor(0.55, 0.55, 0.55, 1)
+        bar:SetMinMaxValues(0, 1); bar:SetValue(0)
+        if unit == "target" and Safe.readable(present) then
+            bar.nameLabel:SetText(""); bar.text:SetText("")
+        else
+            bar.nameLabel:SetText(not Safe.readable(present) and "未知" or "—")
+            bar.text:SetText("—")
+        end
+        bar.levelLabel:SetText("")
+        return
+    end
+    local cap = Safe.call(GameRulesUtil and GameRulesUtil.GetEffectiveMaxLevelForPlayer)
+    local level = Safe.call(UnitLevel, unit)
+    if Safe.validID(cap) and Safe.validID(level) and level < cap then
+        bar.levelLabel:SetText(tostring(level))
+    else
+        bar.levelLabel:SetText("")
+    end
+    updateUnitName(bar.nameLabel, unit)
+    local player = Safe.call(UnitIsPlayer, unit)
+    if unit ~= "target" or player == true or not applySelectionColor(bar, unit) then
+        local r, g, b = unitClassColor(unit)
+        bar:SetStatusBarColor(r, g, b, 1)
+    end
+    local current, maximum = Safe.call2(UnitHealth, unit), Safe.call2(UnitHealthMax, unit)
+    local ok = pcall(function() bar:SetMinMaxValues(0, maximum); bar:SetValue(current) end)
+    if not ok then bar:SetMinMaxValues(0, 1); bar:SetValue(0) end
+    healthPercentText(bar.text, unit, current, maximum)
+    updateHealthPrediction(bar, unit)
+end
+
+local function paletteColor(key)
+    local colors = PowerBarColor
+    if not Safe.readable(key) or (type(key) ~= "string" and type(key) ~= "number")
+        or not Safe.tableOK(colors) then return end
+    local ok, r, g, b = pcall(function()
+        local color = colors[key]
+        if not Safe.tableOK(color) then return end
+        return color.r, color.g, color.b
+    end)
+    if ok and validColor(r, g, b) then return r, g, b end
+end
+
+local function defaultPowerColor(powerType, token, altR, altG, altB)
+    local r, g, b = paletteColor(token)
+    if r then return r, g, b end
+    if validColor(altR, altG, altB) then return altR, altG, altB end
+    r, g, b = paletteColor(powerType)
+    if r then return r, g, b end
+    return 1, 1, 1
+end
+
+local function updateResource(ball, powerType, token, altR, altG, altB)
+    local r, g, b = defaultPowerColor(powerType, token, altR, altG, altB)
+    ball.fill:SetStatusBarColor(r, g, b, 1)
+    if not Safe.finite(powerType) then
+        ball.fill:SetMinMaxValues(0, 1); ball.fill:SetValue(0)
+        ball.value:SetText("—"); return
+    end
+    local current, maximum = Safe.call2(UnitPower, "player", powerType), Safe.call2(UnitPowerMax, "player", powerType)
+    if (Safe.readable(current) and not Safe.finite(current))
+        or (Safe.readable(maximum) and (not Safe.finite(maximum) or maximum <= 0)) then
+        ball.fill:SetMinMaxValues(0, 1); ball.fill:SetValue(0)
+        ball.value:SetText("—"); return
+    end
+    local ok = pcall(function() ball.fill:SetMinMaxValues(0, maximum); ball.fill:SetValue(current) end)
+    if not ok then ball.fill:SetMinMaxValues(0, 1); ball.fill:SetValue(0) end
+    powerPercentText(ball.value, powerType, current, maximum)
+end
+
+local function computeTargetHUDAlpha()
+    if unlocked then return 1.0 end
+    local vis = DB and DB.Get("hud", "visibilityMode", "always") or "always"
+    if vis == "always" then return 1.0 end
+    local inCombat = Safe.inCombat()
+    local hasTarget = Safe.call(UnitExists, "target") == true
+    local hasCC = toolbox.Control and toolbox.Control.GetCurrentEffect() ~= nil
+    if inCombat or hasTarget or hasCC then return 1.0 end
+    if vis == "combatOrTarget" then return 0.0 end
+    local ooc = DB and DB.Get("hud", "oocAlpha", 0.35) or 0.35
+    if not Safe.finite(ooc) then ooc = 0.35 end
+    return math.max(0.0, math.min(1.0, ooc))
+end
+
+local function applyHUDVisibilityAlpha()
+    if not hud or not hud:IsShown() then return end
+    local alpha = computeTargetHUDAlpha()
+    if hud.lastAppliedAlpha ~= alpha then
+        hud.lastAppliedAlpha = alpha
+        hud:SetAlpha(alpha)
+    end
+    local scale = DB and DB.Get("hud", "scale", 1.0) or 1.0
+    if type(toolbox.syncBuffMonitorVisuals) == "function" then
+        pcall(toolbox.syncBuffMonitorVisuals, scale, alpha)
+    end
+    if type(toolbox.syncTargetDebuffVisuals) == "function" then
+        pcall(toolbox.syncTargetDebuffVisuals, scale, alpha)
+    end
+end
+
+local function refreshVitals()
+    if not hud or not hud:IsShown() then return end
+    if hud.activeMode ~= "monitorOnly" then
+        updateHealth(hud.player, "player")
+        updateHealth(hud.target, "target")
+    end
+    local ok, powerType, token, altR, altG, altB = pcall(function() return UnitPowerType("player") end)
+    if not ok or not Safe.finite(powerType) then
+        updateResource(hud.primary, nil)
+        if hud.compactResource then updateResource(hud.compactResource, nil) end
+    else
+        updateResource(hud.primary, powerType, token, altR, altG, altB)
+        if hud.compactResource then updateResource(hud.compactResource, powerType, token, altR, altG, altB) end
+    end
+    applyHUDVisibilityAlpha()
+end
+
+local function stanceForSpell(id)
+    if not id or type(GetNumShapeshiftForms) ~= "function" or type(GetShapeshiftFormInfo) ~= "function" then return end
+    local count = Safe.call(GetNumShapeshiftForms)
+    if not Safe.finite(count) or count < 1 or count > 100 then return end
+    for i = 1, count do
+        local ok, _, _, _, spellID = pcall(GetShapeshiftFormInfo, i)
+        if ok and Safe.readable(spellID) and spellID == id then return i end
+    end
+end
+
+local function refreshSlotIcon(slot, id)
+    if not slot or not slot.icon or not id then return end
+    local index = stanceForSpell(id)
+    local ok, texture, _, _, spellID
+    if index then ok, texture, _, _, spellID = pcall(GetShapeshiftFormInfo, index) end
+    if not ok or not Safe.readable(spellID) or spellID ~= id then
+        texture = Safe.call(C_Spell and C_Spell.GetSpellTexture, id)
+    end
+    if Safe.readable(texture) and (type(texture) == "number" or type(texture) == "string") then
+        pcall(slot.icon.SetTexture, slot.icon, texture)
+        pcall(slot.icon.Show, slot.icon)
+    else
+        pcall(slot.icon.Hide, slot.icon)
+    end
+end
+
+local function trackReadyFlash(slot, id)
+    if not slot or not slot.readyFlash then return end
+    if slot.readySpell ~= id then
+        slot.readySpell, slot.readyAt = id, nil
+        slot.readyFlash:Stop()
+    end
+    if not id or type(GetTime) ~= "function" then return end
+    local now = Safe.call(GetTime)
+    if not Safe.finite(now) then return end
+    local cd = Safe.call(C_Spell and C_Spell.GetSpellCooldown, id)
+    if not Safe.tableOK(cd) then return end
+    local start, duration, gcd = Safe.field(cd, "startTime"), Safe.field(cd, "duration"), Safe.field(cd, "isOnGCD")
+    if not Safe.finite(start) or not Safe.finite(duration) or gcd == nil then return end
+    if start > 0 and duration > 1.6 and gcd ~= true and start + duration > now then
+        slot.readyAt = start + duration
+    elseif slot.readyAt then
+        local finished = now >= slot.readyAt and now <= slot.readyAt + 1
+        slot.readyAt = nil
+        if finished and slot.button:IsShown() then slot.readyFlash:Play() end
+    end
+end
+
+local function refreshCooldown(slot, id)
+    if not slot or not slot.cooldown then return end
+    trackReadyFlash(slot, id)
+    if not id then pcall(slot.cooldown.Clear, slot.cooldown); return end
+    local stanceIndex = stanceForSpell(id)
+    if stanceIndex and type(GetShapeshiftFormCooldown) == "function" then
+        local ok, start, duration = pcall(GetShapeshiftFormCooldown, stanceIndex)
+        if ok and Safe.finite(start) and Safe.finite(duration) then
+            pcall(slot.cooldown.SetCooldown, slot.cooldown, start, duration)
+            return
+        end
+    end
+    local getDuration = C_Spell and C_Spell.GetSpellCooldownDuration
+    if type(getDuration) == "function" and type(slot.cooldown.SetCooldownFromDurationObject) == "function" then
+        local duration = Safe.call2(getDuration, id, true)
+        if not Safe.readable(duration) or duration then
+            pcall(slot.cooldown.SetCooldownFromDurationObject, slot.cooldown, duration)
+        else
+            pcall(slot.cooldown.Clear, slot.cooldown)
+        end
+        return
+    end
+    local cd = Safe.call(C_Spell and C_Spell.GetSpellCooldown, id)
+    if not Safe.tableOK(cd) then pcall(slot.cooldown.Clear, slot.cooldown); return end
+    local start, duration = Safe.field(cd, "startTime"), Safe.field(cd, "duration")
+    if Safe.finite(start) and Safe.finite(duration) then
+        pcall(slot.cooldown.SetCooldown, slot.cooldown, start, duration)
+    else
+        pcall(slot.cooldown.Clear, slot.cooldown)
+    end
+end
+
+local function refreshCooldowns()
+    if not hud or not character then return end
+    for _, slot in ipairs(hud.slots) do refreshCooldown(slot, slot.spellID) end
+    for _, flyout in ipairs(hud.totemFlyouts or {}) do
+        for _, button in ipairs(flyout.buttons) do refreshCooldown(button, button.spellID) end
+    end
+end
+
+local function refreshUsability(slot, id)
+    if not slot or not slot.icon or not id then return end
+    local stanceIndex = stanceForSpell(id)
+    if stanceIndex then
+        local ok, _, _, castable, spellID = pcall(GetShapeshiftFormInfo, stanceIndex)
+        if ok and Safe.readable(spellID) and spellID == id and Safe.readable(castable) and type(castable) == "boolean" then
+            local shade = castable and 1 or 0.4
+            pcall(slot.icon.SetVertexColor, slot.icon, shade, shade, shade)
+            return
+        end
+    end
+    local r, g, b = 1, 1, 1
+    local api = C_Spell
+    local knownUnusable = false
+    if api and type(api.IsSpellUsable) == "function" then
+        local ok, usable, insufficient = pcall(api.IsSpellUsable, id)
+        if ok and Safe.readable(usable) and type(usable) == "boolean" and not usable then
+            knownUnusable = true
+            if Safe.readable(insufficient) and insufficient == true then r, g, b = 0.5, 0.5, 1
+            else r, g, b = 0.4, 0.4, 0.4 end
+        end
+    end
+    if not knownUnusable and api and type(api.IsSpellInRange) == "function" then
+        local ok, inRange = pcall(api.IsSpellInRange, id, "target")
+        if ok and Safe.readable(inRange) and inRange == false then r, g, b = 1, 0.25, 0.25 end
+    end
+    pcall(slot.icon.SetVertexColor, slot.icon, r, g, b)
+end
+
+local function refreshUsabilityAll()
+    if not hud or not character or not hud:IsShown() then return end
+    for _, slot in ipairs(hud.slots) do
+        if slot.spellID then
+            refreshSlotIcon(slot, slot.spellID)
+            refreshUsability(slot, slot.spellID)
+        end
+    end
+    for _, flyout in ipairs(hud.totemFlyouts or {}) do
+        for _, button in ipairs(flyout.buttons) do refreshUsability(button, button.spellID) end
+    end
+end
+
+local function setSlot(slot, id)
+    slot.spellID = id
+    slot.button:SetAttribute("type1", id and "spell" or nil)
+    slot.button:SetAttribute("spell1", id)
+    local icon = id and Safe.call(C_Spell and C_Spell.GetSpellTexture, id)
+    if Safe.readable(icon) and (type(icon) == "number" or type(icon) == "string") then
+        slot.icon:SetTexture(icon); slot.icon:Show()
+    else
+        slot.icon:Hide()
+    end
+    refreshSlotIcon(slot, id)
+    refreshCooldown(slot, id)
+    refreshUsability(slot, id)
+    if id then slot.button:Show() else slot.button:Hide() end
+end
+
+local function createSkillTile(frame, defaultSize)
+    local tile = CreateFrame("Button", nil, frame, "SecureActionButtonTemplate")
+    tile:SetSize(defaultSize, defaultSize)
+    tile:RegisterForClicks("AnyUp", "AnyDown")
+    local empty = tile:CreateTexture(nil, "BACKGROUND")
+    empty:SetAllPoints(); empty:SetTexture(MEDIA .. "SlotEmpty.tga")
+    local flatBorder = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
+    flatBorder:SetAllPoints(); flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96); flatBorder:Hide()
+    local flatInner = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
+    flatInner:SetPoint("TOPLEFT", 1, -1); flatInner:SetPoint("BOTTOMRIGHT", -1, 1)
+    flatInner:SetColorTexture(0.36, 0.28, 0.16, 0.72); flatInner:Hide()
+    local icon = tile:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", 3, -3); icon:SetPoint("BOTTOMRIGHT", -3, 3)
+    icon:SetTexCoord(0.06, 0.94, 0.06, 0.94); icon:Hide()
+    local mousePressed = tile:CreateTexture(nil, "ARTWORK", nil, 6)
+    mousePressed:SetAllPoints(icon); mousePressed:SetColorTexture(0, 0, 0, 0.42)
+    tile:SetPushedTexture(mousePressed)
+    local keyPressed = tile:CreateTexture(nil, "ARTWORK", nil, 7)
+    keyPressed:SetAllPoints(icon); keyPressed:SetColorTexture(0, 0, 0, 0.42); keyPressed:Hide()
+    local rim = tile:CreateTexture(nil, "OVERLAY")
+    rim:SetAllPoints(); rim:SetTexture(MEDIA .. "SlotFrame.tga")
+    local hotkey = tile:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    hotkey:SetPoint("TOPRIGHT", -3, -3); hotkey:SetSize(math.max(12, defaultSize - 6), 10)
+    hotkey:SetJustifyH("RIGHT")
+    if type(hotkey.SetWordWrap) == "function" then hotkey:SetWordWrap(false) end
+    if type(hotkey.SetMaxLines) == "function" then hotkey:SetMaxLines(1) end
+    local cooldown = CreateFrame("Cooldown", nil, tile, "CooldownFrameTemplate")
+    cooldown:SetAllPoints(icon); cooldown:SetDrawEdge(false)
+    cooldown:SetHideCountdownNumbers(false); cooldown:EnableMouse(false)
+
+    local readyFlash, flashTex
+    pcall(function()
+        local flash = tile:CreateTexture(nil, "OVERLAY", nil, 7)
+        flash:Hide()
+        flash:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+        flash:SetBlendMode("ADD")
+        flash:SetVertexColor(1, 0.82, 0.34, 0.9)
+        flash:SetSize(defaultSize * 1.3, defaultSize * 1.3)
+        flash:SetPoint("CENTER", tile, "CENTER")
+        local group = flash:CreateAnimationGroup()
+        local scale = group:CreateAnimation("Scale")
+        scale:SetScaleFrom(0.7, 0.7); scale:SetScaleTo(1.4, 1.4); scale:SetDuration(0.36)
+        local alpha = group:CreateAnimation("Alpha")
+        alpha:SetFromAlpha(0.95); alpha:SetToAlpha(0); alpha:SetDuration(0.36)
+        group:SetScript("OnPlay", function() flash:Show() end)
+        group:SetScript("OnFinished", function() flash:Hide() end)
+        group:SetScript("OnStop", function() flash:Hide() end)
+        readyFlash, flashTex = group, flash
+    end)
+
+    local slotObj = {
+        button = tile,
+        icon = icon,
+        empty = empty,
+        rim = rim,
+        flatBorder = flatBorder,
+        flatInner = flatInner,
+        cooldown = cooldown,
+        hotkey = hotkey,
+        keyPressed = keyPressed,
+        readyFlash = readyFlash,
+        flashTex = flashTex,
+        spellID = nil,
+    }
+    if RotationAdvisor and type(RotationAdvisor.AttachTileGlow) == "function" then
+        RotationAdvisor.AttachTileGlow(slotObj, tile)
+        if type(tile.HookScript) == "function" and type(RotationAdvisor.NotifyIntentSpell) == "function" then
+            pcall(tile.HookScript, tile, "PreClick", function()
+                if slotObj.spellID then RotationAdvisor.NotifyIntentSpell(slotObj.spellID) end
+            end)
+        end
+    end
+    tile:SetScript("OnEnter", function(self)
+        if not slotObj.spellID or not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        if type(GameTooltip.SetSpellByID) == "function" then GameTooltip:SetSpellByID(slotObj.spellID) end
+        GameTooltip:Show()
+    end)
+    tile:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    tile:Hide()
+    return slotObj
+end
+
+local function applyTileStyle(slot, flatSkin, clickThrough)
+    if flatSkin then
+        slot.empty:Hide()
+        slot.rim:Hide()
+        slot.flatBorder:Show()
+        slot.flatInner:Show()
+        slot.icon:ClearAllPoints()
+        slot.icon:SetPoint("TOPLEFT", 2, -2)
+        slot.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+        slot.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    else
+        slot.flatBorder:Hide()
+        slot.flatInner:Hide()
+        slot.empty:Show()
+        slot.rim:Show()
+        slot.icon:ClearAllPoints()
+        slot.icon:SetPoint("TOPLEFT", 3, -3)
+        slot.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+        slot.icon:SetTexCoord(0.06, 0.94, 0.06, 0.94)
+    end
+    slot.button:EnableMouse(not clickThrough)
+end
+
+-- Dual-Mode Layout Engine (OOC only):
+--   "fullBronze":  Classic 720x205 Bronze Combat HUD anchored to 286px Player/Target HP bars.
+--   "monitorOnly": Lulu / Luxthos WA style stacked combat block (Resource Bar + Linear Swing Bar
+--                  + Unified Equal-Height Primary Row [Z3|Z4] + Compact Secondary Row [Z5|Z6] + Top Z1/Z2).
+local function layoutZones()
+    if not hud or not character or Safe.inCombat() then return end
+    local spec = ensureActiveSpec(character)
+    if not spec then return end
+
+    local mode = getActiveMode()
+    hud.activeMode = mode
+    local isMonitor = (mode == "monitorOnly")
+    local isShaman = Safe.playerClass() == "SHAMAN"
+    local align = DB and DB.Get("hud", "zoneAlign", "towardCenter") or "towardCenter"
+    local scale = DB and DB.Get("hud", "scale", 1.0) or 1.0
+    local clickThrough = DB and DB.Get("hud", "clickThrough", false) == true
+    local showCast = DB and DB.Get("hud", "showCastbars", true) ~= false
+    local showExtras = DB and DB.Get("hud", "showTargetExtras", true) ~= false
+
+    if Safe.finite(scale) then
+        hud:SetScale(math.max(0.70, math.min(1.40, scale)))
+    end
+
+    -- Toggle mode-specific visual layers cleanly
+    if hud.fullLayer then hud.fullLayer:SetShown(not isMonitor) end
+    if hud.fullCastLayer then hud.fullCastLayer:SetShown(not isMonitor and showCast) end
+    if hud.fullExtrasLayer then hud.fullExtrasLayer:SetShown(not isMonitor and showExtras) end
+    if hud.monitorLayer then hud.monitorLayer:SetShown(isMonitor) end
+
+    if isMonitor then
+        local monW = (DB and DB.Get("hud", "monitorWidth", 376)) or 376
+        monW = math.max(320, math.min(440, math.floor(monW + 0.5)))
+        hud.monitorWidth = monW
+        hud.topStripHeight = computeTopStripHeight("monitorOnly")
+
+        local showRes = DB and DB.Get("hud", "monitorShowResource", true) ~= false
+        local showSwing = DB and DB.Get("hud", "monitorShowSwingBar", true) ~= false
+            and DB.Get("hud", "swingTimer", true) ~= false
+
+        local curY = 0
+        if hud.compactResource then
+            hud.compactResource:SetSize(monW, 20)
+            hud.compactResource:ClearAllPoints()
+            hud.compactResource:SetPoint("TOPLEFT", hud, "TOPLEFT", 0, -curY)
+            hud.compactResource:SetShown(showRes)
+            if showRes then curY = curY + 22 end
+        end
+        if hud.compactSwing and hud.compactSwing.root then
+            hud.compactSwing.root:SetSize(monW, 6)
+            hud.compactSwing.root:ClearAllPoints()
+            hud.compactSwing.root:SetPoint("TOPLEFT", hud, "TOPLEFT", 0, -curY)
+            if showSwing then curY = curY + 9 end
+        end
+        if curY > 0 then curY = curY + 2 end
+
+        -- Primary Row: Zone 3 (Core Rotation) | 8px divider | Zone 4 (Spec/Burst)
+        local z3 = sanitizeZoneList(spec.zone3)
+        local z4 = sanitizeZoneList(spec.zone4)
+        local pSize, pLeft, pRight, pDivX = computeMonitorRowLayout(#z3, #z4, monW, 46, 26, 3, 8)
+        local primaryY = curY
+        for i = 1, MAX_PER_ZONE do
+            local s3 = hud.zoneSlots.zone3[i]
+            applyTileStyle(s3, true, clickThrough)
+            if z3[i] then
+                s3.button:SetSize(pSize, pSize)
+                s3.button:ClearAllPoints()
+                s3.button:SetPoint("TOPLEFT", hud, "TOPLEFT", pLeft[i], -primaryY)
+                s3.hotkey:SetSize(math.max(12, pSize - 4), 10)
+                if s3.flashTex then s3.flashTex:SetSize(pSize * 1.3, pSize * 1.3) end
+                setSlot(s3, z3[i])
+            else
+                setSlot(s3, nil)
+            end
+            local s4 = hud.zoneSlots.zone4[i]
+            applyTileStyle(s4, true, clickThrough)
+            if z4[i] then
+                s4.button:SetSize(pSize, pSize)
+                s4.button:ClearAllPoints()
+                s4.button:SetPoint("TOPLEFT", hud, "TOPLEFT", pRight[i], -primaryY)
+                s4.hotkey:SetSize(math.max(12, pSize - 4), 10)
+                if s4.flashTex then s4.flashTex:SetSize(pSize * 1.3, pSize * 1.3) end
+                setSlot(s4, z4[i])
+            else
+                setSlot(s4, nil)
+            end
+        end
+        if hud.primaryDivider then
+            if pDivX then
+                hud.primaryDivider:ClearAllPoints()
+                hud.primaryDivider:SetSize(1, math.max(18, pSize - 8))
+                hud.primaryDivider:SetPoint("TOPLEFT", hud, "TOPLEFT", pDivX, -(primaryY + 4))
+                hud.primaryDivider:Show()
+            else
+                hud.primaryDivider:Hide()
+            end
+        end
+        if #z3 > 0 or #z4 > 0 then curY = primaryY + pSize + 5 end
+
+        -- Secondary Row: Zone 5 (Defensives) | 8px divider | Zone 6 (Control/Interrupts)
+        local z5 = sanitizeZoneList(spec.zone5)
+        local z6 = sanitizeZoneList(spec.zone6)
+        local sSize, sLeft, sRight, sDivX = computeMonitorRowLayout(#z5, #z6, monW, 34, 22, 3, 8)
+        local secondaryY = curY
+        for i = 1, MAX_PER_ZONE do
+            local s5 = hud.zoneSlots.zone5[i]
+            applyTileStyle(s5, true, clickThrough)
+            if z5[i] then
+                s5.button:SetSize(sSize, sSize)
+                s5.button:ClearAllPoints()
+                s5.button:SetPoint("TOPLEFT", hud, "TOPLEFT", sLeft[i], -secondaryY)
+                s5.hotkey:SetSize(math.max(12, sSize - 4), 10)
+                if s5.flashTex then s5.flashTex:SetSize(sSize * 1.3, sSize * 1.3) end
+                setSlot(s5, z5[i])
+            else
+                setSlot(s5, nil)
+            end
+            local s6 = hud.zoneSlots.zone6[i]
+            applyTileStyle(s6, true, clickThrough)
+            if z6[i] then
+                s6.button:SetSize(sSize, sSize)
+                s6.button:ClearAllPoints()
+                s6.button:SetPoint("TOPLEFT", hud, "TOPLEFT", sRight[i], -secondaryY)
+                s6.hotkey:SetSize(math.max(12, sSize - 4), 10)
+                if s6.flashTex then s6.flashTex:SetSize(sSize * 1.3, sSize * 1.3) end
+                setSlot(s6, z6[i])
+            else
+                setSlot(s6, nil)
+            end
+        end
+        if hud.secondaryDivider then
+            if sDivX then
+                hud.secondaryDivider:ClearAllPoints()
+                hud.secondaryDivider:SetSize(1, math.max(14, sSize - 8))
+                hud.secondaryDivider:SetPoint("TOPLEFT", hud, "TOPLEFT", sDivX, -(secondaryY + 4))
+                hud.secondaryDivider:Show()
+            else
+                hud.secondaryDivider:Hide()
+            end
+        end
+        if #z5 > 0 or #z6 > 0 then curY = secondaryY + sSize + 2 end
+
+        hud:SetSize(monW, math.max(96, curY))
+        if hud.handle then
+            hud.handle:ClearAllPoints()
+            hud.handle:SetPoint("BOTTOM", hud, "TOP", 0, (hud.topStripHeight or 0) + 46)
+        end
+    else
+        hud.topStripHeight = 0
+        hud:SetSize(720, 205)
+        if hud.primaryDivider then hud.primaryDivider:Hide() end
+        if hud.secondaryDivider then hud.secondaryDivider:Hide() end
+        if hud.handle then
+            hud.handle:ClearAllPoints()
+            hud.handle:SetPoint("BOTTOM", hud, "TOP", 0, 66)
+        end
+
+        for _, def in ipairs(ACTION_ZONES) do
+            local ids = sanitizeZoneList(spec[def.key])
+            local tiles = hud.zoneSlots[def.key]
+            local zoneX = isShaman and def.xShaman or def.xBase
+            local size, _, positions = TalentSpecs.ComputeZoneLayout(
+                #ids, def.maxSize, def.minSize, align, def.side, zoneX, TalentSpecs.ZONE_WIDTH)
+            local y = (def.anchor == "bottom") and (def.yRef - size) or def.yRef
+
+            for i = 1, MAX_PER_ZONE do
+                local slot = tiles[i]
+                applyTileStyle(slot, false, clickThrough)
+                local id = ids[i]
+                if id then
+                    slot.button:SetSize(size, size)
+                    slot.button:ClearAllPoints()
+                    slot.button:SetPoint("TOPLEFT", hud, "TOPLEFT", positions[i], -y)
+                    slot.hotkey:SetSize(math.max(12, size - 6), 10)
+                    if slot.flashTex then slot.flashTex:SetSize(size * 1.3, size * 1.3) end
+                    setSlot(slot, id)
+                else
+                    setSlot(slot, nil)
+                end
+            end
+        end
+    end
+
+    KeyBindings.markDirty()
+    ClassPlugins.DispatchModeChanged(hud, mode)
+    if RotationAdvisor and type(RotationAdvisor.RefreshControls) == "function" then
+        pcall(RotationAdvisor.RefreshControls)
+    end
+    if type(toolbox.refreshSwingTimerSettings) == "function" then
+        pcall(toolbox.refreshSwingTimerSettings)
+    end
+    if type(toolbox.refreshTargetDebuffZone) == "function" then
+        pcall(toolbox.refreshTargetDebuffZone)
+    end
+    if type(toolbox.refreshBuffMonitorLayout) == "function" then
+        pcall(toolbox.refreshBuffMonitorLayout)
+    end
+    applyHUDVisibilityAlpha()
+end
+
+local function finishDrag(frame)
+    frame:StopMovingOrSizing()
+    dragging, pendingDragStop = false, nil
+    local x, y = frame:GetCenter()
+    local px, py = UIParent:GetCenter()
+    if character and Safe.finite(x) and Safe.finite(y) and Safe.finite(px) and Safe.finite(py) then
+        character.x, character.y = x - px, y - py
+    end
+end
+
+local function createHUD()
+    local frame = CreateFrame("Frame", "TigerHUDFrame", UIParent)
+    frame:SetSize(720, 205)
+    frame:SetPoint("CENTER", UIParent, "CENTER", character.x or 0, character.y or -200)
+    frame:SetMovable(true)
+    frame:SetClampedToScreen(true)
+    frame:EnableMouse(false)
+
+    local isShaman = Safe.playerClass() == "SHAMAN"
+    if type(frame.SetClampRectInsets) == "function" then
+        if isShaman then
+            pcall(frame.SetClampRectInsets, frame, -15, 15, 68, -32)
+        else
+            pcall(frame.SetClampRectInsets, frame, 0, 0, 68, -16)
+        end
+    end
+
+    frame.activeMode = getActiveMode()
+
+    local fullLayer = CreateFrame("Frame", nil, frame)
+    fullLayer:SetAllPoints(frame)
+    fullLayer:EnableMouse(false)
+    frame.fullLayer = fullLayer
+
+    local fullCastLayer = CreateFrame("Frame", nil, frame)
+    fullCastLayer:SetAllPoints(frame)
+    fullCastLayer:EnableMouse(false)
+    frame.fullCastLayer = fullCastLayer
+
+    local fullExtrasLayer = CreateFrame("Frame", nil, frame)
+    fullExtrasLayer:SetAllPoints(frame)
+    fullExtrasLayer:EnableMouse(false)
+    frame.fullExtrasLayer = fullExtrasLayer
+
+    local monitorLayer = CreateFrame("Frame", nil, frame)
+    monitorLayer:SetAllPoints(frame)
+    monitorLayer:EnableMouse(false)
+    frame.monitorLayer = monitorLayer
+
+    frame.player = healthBar(fullLayer, "player", isShaman and -15 or 15)
+    frame.target = healthBar(fullLayer, "target", isShaman and 449 or 419)
+    frame.primary = resource(fullLayer, 305)
+    if type(toolbox.attachSwingTimerRing) == "function" then
+        frame.swingRing = toolbox.attachSwingTimerRing(frame.primary, {
+            diameter = 110,
+            baseFrame = frame.primary.fill,
+            levelOffset = 2,
+            hud = frame,
+        })
+    end
+
+    -- Monitor-Only (Lulu / Luxthos WA) compact resource bar + dual-track linear swing bar + subtle row dividers
+    local monW = (DB and DB.Get("hud", "monitorWidth", 376)) or 376
+    frame.monitorWidth = monW
+    frame.compactResource = createCompactResource(monitorLayer, monW)
+    if type(toolbox.attachSwingTimerBar) == "function" then
+        frame.compactSwing = toolbox.attachSwingTimerBar(monitorLayer, {
+            width = monW,
+            height = 6,
+            hud = frame,
+        })
+    end
+    local pDiv = monitorLayer:CreateTexture(nil, "ARTWORK")
+    pDiv:SetColorTexture(0.72, 0.56, 0.28, 0.55)
+    pDiv:Hide()
+    frame.primaryDivider = pDiv
+    local sDiv = monitorLayer:CreateTexture(nil, "ARTWORK")
+    sDiv:SetColorTexture(0.72, 0.56, 0.28, 0.45)
+    sDiv:Hide()
+    frame.secondaryDivider = sDiv
+
+    if RotationAdvisor and type(RotationAdvisor.AttachHUDControls) == "function" then
+        RotationAdvisor.AttachHUDControls(frame, frame.primary)
+    end
+
+    -- Pre-allocate 4 dynamic action zones (Zones 3, 4, 5, 6), 8 secure tiles each (32 total)
+    frame.zoneSlots = {}
+    frame.slots = {}
+    for _, def in ipairs(ACTION_ZONES) do
+        frame.zoneSlots[def.key] = {}
+        for i = 1, MAX_PER_ZONE do
+            local slot = createSkillTile(frame, def.maxSize)
+            slot.zoneKey = def.key
+            slot.zoneIndex = i
+            frame.zoneSlots[def.key][i] = slot
+            frame.slots[#frame.slots + 1] = slot
+        end
+    end
+
+    frame.handle = CreateFrame("Frame", nil, frame)
+    frame.handle:SetSize(190, 22)
+    frame.handle:SetPoint("BOTTOM", frame, "TOP", 0, 66)
+    frame.handle:EnableMouse(true)
+    frame.handle:RegisterForDrag("LeftButton")
+    background(frame.handle, 0.12, 0.09, 0.06, 0.9)
+    local title = font(frame.handle, "GameFontNormalSmall")
+    title:SetAllPoints(); title:SetText("拖动六区战斗 HUD")
+    frame.handle:SetScript("OnDragStart", function()
+        if not Safe.inCombat() and unlocked then frame:StartMoving(); dragging = true end
+    end)
+    frame.handle:SetScript("OnDragStop", function()
+        if Safe.inCombat() then pendingDragStop = true; return end
+        finishDrag(frame)
+    end)
+    frame.handle:Hide()
+
+    local castOK, targetOK = false, false
+    if type(toolbox.attachHUDCast) == "function" then
+        local ok, ready = pcall(toolbox.attachHUDCast, frame)
+        castOK = ok and ready == true
+    end
+    if isShaman and castOK then
+        if frame.tftCast then
+            frame.tftCast:ClearAllPoints()
+            frame.tftCast:SetPoint("TOPLEFT", frame, "TOPLEFT", -15, -163)
+        end
+        if frame.tftTargetCast then
+            frame.tftTargetCast:ClearAllPoints()
+            frame.tftTargetCast:SetPoint("TOPLEFT", frame, "TOPLEFT", 449, -163)
+        end
+    end
+    if type(toolbox.attachHUDTargetState) == "function" then
+        local ok, ready = pcall(toolbox.attachHUDTargetState, frame)
+        targetOK = ok and ready == true
+    end
+    if type(toolbox.attachTargetOfTarget) == "function" then
+        pcall(toolbox.attachTargetOfTarget, frame)
+    end
+
+    -- Attach all matching class plugins (ShamanTotems, ShamanImbue, WarriorStance, ComboPoints, ...)
+    ClassPlugins.AttachAll(frame, {getConfig = currentData})
+
+    -- Universal BuffMonitor docks to Zone 1; TargetDebuffZone docks to Zone 2.
+    if type(toolbox.attachBuffMonitor) == "function" then
+        pcall(toolbox.attachBuffMonitor, frame)
+    end
+    if type(toolbox.attachTargetDebuffZone) == "function" then
+        pcall(toolbox.attachTargetDebuffZone, frame)
+    end
+
+    frame.tftReplacementReady = castOK and targetOK and not frame.tftTargetCastUnavailable
+    return frame
+end
+
+local function ensureHUD()
+    if hud then return true end
+    if Safe.inCombat() then pendingInit = true; return false, "战斗中无法调整 HUD" end
+    if not currentData() then return false, dataError or "角色数据暂不可用" end
+    local ok, result = pcall(createHUD)
+    if not ok or not result then dataError = "HUD 初始化失败"; return false, dataError end
+    hud, pendingInit = result, nil
+    layoutZones()
+    if not character.enabled then hud:Hide() end
+    KeyBindings.markDirty()
+    KeyBindings.installHooks(getKeyState)
+    refreshVitals(); refreshCooldowns(); refreshUsabilityAll()
+    return true
+end
+
+-- === Public 6-Zone + Legacy Configuration APIs ===
+
+function toolbox.getTotemPlaceholderStyle()
+    local config, err = currentData()
+    if not config then return nil, err end
+    return config.totemPlaceholderStyle == "icon" and "icon" or "text"
+end
+
+function toolbox.setTotemPlaceholderStyle(value)
+    if value ~= "text" and value ~= "icon" then return false, "设置无效" end
+    local config, err = currentData()
+    if not config then return false, err end
+    config.totemPlaceholderStyle = value
+    if type(toolbox.refreshShamanTotems) == "function" then pcall(toolbox.refreshShamanTotems, hud) end
+    notify()
+    return true
+end
+
+function toolbox.setHUDZoneSlot(zoneKey, index, spellID)
+    if Safe.inCombat() then return false, "战斗中无法修改技能" end
+    if not validSlot(spellID) then return false, "技能无效" end
+    if zoneKey == "zone1" then
+        if spellID then
+            return toolbox.addBuffWatch and toolbox.addBuffWatch(spellID) or false, "增益模块不可用"
+        else
+            local list = toolbox.getBuffWatchList and toolbox.getBuffWatchList()
+            local existing = list and list[index]
+            if existing and toolbox.removeBuffWatch then return toolbox.removeBuffWatch(existing) end
+            return true
+        end
+    end
+    if zoneKey ~= "zone2" and zoneKey ~= "zone3" and zoneKey ~= "zone4"
+        and zoneKey ~= "zone5" and zoneKey ~= "zone6" then
+        return false, "区域无效"
+    end
+    if not Safe.finite(index) or index ~= math.floor(index) or index < 1 or index > MAX_PER_ZONE then
+        return false, "槽位无效"
+    end
+    local config, err = currentData()
+    if not config then return false, err end
+    local spec = ensureActiveSpec(config)
+    if not spec then return false, "专精数据暂不可用" end
+    local list = sanitizeZoneList(spec[zoneKey])
+    if spellID == nil then
+        if index <= #list then table.remove(list, index) end
+    else
+        -- Replace existing index or append cleanly when clicking an empty slot
+        if index <= #list then
+            list[index] = spellID
+        else
+            list[#list + 1] = spellID
+        end
+    end
+    spec[zoneKey] = sanitizeZoneList(list)
+    spec.customized = true
+    syncLegacyMirror(config, spec)
+    if hud then layoutZones() end
+    notify()
+    return true
+end
+
+-- Legacy 16-slot setter preserved 100% for backwards compatibility & existing tests.
+function toolbox.setHUDSlot(index, spellID)
+    if Safe.inCombat() then return false, "战斗中无法修改技能" end
+    if not Safe.finite(index) or index ~= math.floor(index) or index < 1 or index > SLOT_COUNT or not validSlot(spellID) then
+        return false, "技能无效"
+    end
+    local config, err = currentData()
+    if not config then return false, err end
+    local ok, why = ensureHUD()
+    if not ok then return false, why end
+    local map = LEGACY_TO_ZONE[index]
+    if not map then return false, "槽位无效" end
+    local spec = ensureActiveSpec(config)
+    if not spec then return false, "专精数据暂不可用" end
+    local zlist = spec[map[1]] or {}
+    if spellID == nil then
+        zlist[map[2]] = nil
+        spec[map[1]] = sanitizeZoneList(zlist)
+    else
+        zlist[map[2]] = spellID
+        spec[map[1]] = sanitizeZoneList(zlist)
+    end
+    spec.customized = true
+    syncLegacyMirror(config, spec)
+    config.slots[index] = spellID
+    layoutZones()
+    KeyBindings.markDirty()
+    notify()
+    return true
+end
+
+function toolbox.applySpecPresetToHUD()
+    if Safe.inCombat() then return false, "战斗中无法重置天赋预设" end
+    local config, err = currentData()
+    if not config then return false, err end
+    local spec, specKey, _, specName = ensureActiveSpec(config)
+    if not spec then return false, "专精数据暂不可用" end
+    local cls = Safe.playerClass() or "WARRIOR"
+    local filterLearned = DB and DB.Get("hud", "zoneAutoFilterLearned", true) == true
+    local resolved = fillSpecFromPresets(spec, cls, specKey, filterLearned)
+    spec.customized = false
+    syncLegacyMirror(config, spec)
+    if resolved and resolved.zone1 and type(toolbox.setBuffWatchFromPreset) == "function" then
+        pcall(toolbox.setBuffWatchFromPreset, resolved.zone1, false)
+    end
+    if hud then
+        layoutZones()
+        refreshCooldowns()
+        refreshUsabilityAll()
+    end
+    notify()
+    return true, string.format("已按「%s」一键填充六区（仅保留已学技能）。",
+        TalentSpecs and TalentSpecs.GetSpecLabel(specKey) or specName or specKey)
+end
+
+function toolbox.relayoutBronzeHUDZones()
+    if Safe.inCombat() then
+        Events.RunOutOfCombat("BronzeHUD.Relayout", toolbox.relayoutBronzeHUDZones)
+        return false
+    end
+    if hud and character then
+        layoutZones()
+        refreshCooldowns()
+        refreshUsabilityAll()
+    end
+    return true
+end
+
+function toolbox.setHUDEnabled(value)
+    if Safe.inCombat() then return false, "战斗中无法切换 HUD" end
+    if type(value) ~= "boolean" then return false, "设置无效" end
+    local config, err = currentData()
+    if not config then return false, err end
+    local ok, why = ensureHUD()
+    if not ok then return false, why end
+    if value then
+        hud:Show()
+        layoutZones()
+    else
+        if dragging then finishDrag(hud) end
+        KeyBindings.clear(hud)
+        unlocked = false; hud.handle:Hide(); hud:Hide()
+    end
+    if value then KeyBindings.markDirty(); KeyBindings.installHooks(getKeyState) end
+    config.enabled = value
+    if value then updateNativeFrames(hud:IsShown()) else updateNativeFrames(false) end
+    if type(toolbox.syncPartyFrames) == "function" then pcall(toolbox.syncPartyFrames) end
+    if type(toolbox.syncFocusFrame) == "function" then pcall(toolbox.syncFocusFrame) end
+    ClassPlugins.DispatchHUDStateChanged(hud)
+    refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); notify()
+    return true
+end
+
+function toolbox.setHUDUnlocked(value)
+    if Safe.inCombat() then return false, "战斗中无法移动 HUD" end
+    if type(value) ~= "boolean" then return false, "设置无效" end
+    local config, err = currentData()
+    if not config then return false, err end
+    if value and not config.enabled then return false, "请先启用 HUD" end
+    local ok, why = ensureHUD()
+    if not ok then return false, why end
+    if not value and dragging then finishDrag(hud) end
+    unlocked = value
+    if unlocked then hud.handle:Show() else hud.handle:Hide() end
+    applyHUDVisibilityAlpha()
+    notify()
+    return true
+end
+
+function toolbox.reloadBronzeHUDData()
+    initData()
+    if hud and character and not Safe.inCombat() then
+        layoutZones()
+        hud:ClearAllPoints()
+        hud:SetPoint("CENTER", UIParent, "CENTER", character.x or 0, character.y or -200)
+        KeyBindings.markDirty()
+        refreshVitals(); refreshCooldowns(); refreshUsabilityAll()
+    end
+    notify()
+end
+
+function toolbox.resetHUDPosition()
+    if Safe.inCombat() then return false, "战斗中无法复位 HUD" end
+    local config = currentData()
+    if config then config.x, config.y = nil, nil end
+    if hud then
+        hud:ClearAllPoints()
+        hud:SetPoint("CENTER", UIParent, "CENTER", 0, -200)
+    end
+    return true
+end
+
+local function handleSpecOrSpellChange()
+    if not character or Safe.inCombat() then return end
+    local prevSpec = character.activeSpecKey
+    local spec, specKey = ensureActiveSpec(character)
+    if not spec then return end
+    if spec.customized == false then
+        local cls = Safe.playerClass() or "WARRIOR"
+        local filterLearned = DB and DB.Get("hud", "zoneAutoFilterLearned", true) == true
+        fillSpecFromPresets(spec, cls, specKey, filterLearned)
+        syncLegacyMirror(character, spec)
+    end
+    if hud then
+        layoutZones()
+        refreshCooldowns()
+        refreshUsabilityAll()
+    end
+    if prevSpec ~= specKey then notify() end
+end
+
+LayoutEdit.Register("hud", {
+    title = "战斗 HUD（六区）",
+    isEnabled = function()
+        local cfg = currentData()
+        return cfg ~= nil and cfg.enabled == true
+    end,
+    isUnlocked = function() return unlocked == true end,
+    setUnlocked = toolbox.setHUDUnlocked,
+    reset = toolbox.resetHUDPosition,
+})
+
+for _, event in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED",
+    "PLAYER_TARGET_CHANGED", "ADDON_LOADED", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER",
+    "UNIT_DISPLAYPOWER", "UNIT_NAME_UPDATE", "UNIT_FACTION", "UNIT_FLAGS", "UNIT_LEVEL", "PLAYER_LEVEL_UP",
+    "PLAYER_MAX_LEVEL_UPDATE", "UPDATE_EXPANSION_LEVEL", "SPELL_UPDATE_COOLDOWN", "SPELLS_CHANGED",
+    "UPDATE_SHAPESHIFT_FORMS", "UPDATE_SHAPESHIFT_FORM", "CVAR_UPDATE", "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED",
+    "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR"}) do
+    driver:RegisterEvent(event)
+end
+for _, optional in ipairs({"PLAYER_TOTEM_UPDATE", "UPDATE_MULTI_CAST_ACTIONBAR", "UNIT_SPELLCAST_SUCCEEDED",
+    "UNIT_HEAL_PREDICTION", "UNIT_HEAL_ABSORB_AMOUNT_CHANGED", "PLAYER_EQUIPMENT_CHANGED", "UNIT_INVENTORY_CHANGED",
+    "WEAPON_ENCHANT_CHANGED", "WEAPON_SLOT_CHANGED", "GET_ITEM_INFO_RECEIVED",
+    "TRAIT_CONFIG_UPDATED", "ACTIVE_COMBAT_CONFIG_CHANGED", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED",
+    "PLAYER_TALENT_UPDATE", "CHARACTER_POINTS_CHANGED", "ACTIVE_TALENT_GROUP_CHANGED"}) do
+    pcall(driver.RegisterEvent, driver, optional)
+end
+
+local function getSlotSpellID(s) return s.spellID end
+
+local function refreshRotationHighlight()
+    if not hud or not RotationAdvisor or type(RotationAdvisor.UpdateHUD) ~= "function" then return end
+    if not hud:IsShown() then
+        for _, slot in ipairs(hud.slots) do RotationAdvisor.SetTileGlowing(slot, false) end
+        return
+    end
+    RotationAdvisor.UpdateHUD(hud, hud.slots, getSlotSpellID)
+end
+
+driver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
+    if event == "PLAYER_LOGIN" then
+        initData()
+        if character and character.enabled then
+            local ready = ensureHUD()
+            if ready and hud and hud:IsShown() then updateNativeFrames(true) end
+        end
+        notify()
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if pendingDragStop and hud then pcall(finishDrag, hud) end
+        if pendingInit and character and character.enabled then ensureHUD() end
+        if NativeBridge.isSyncPending() or (character and character.enabled and hud and hud:IsShown()) then
+            updateNativeFrames(character and character.enabled and hud and hud:IsShown())
+        end
+        ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
+        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); notify()
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        if dragging then
+            if not Safe.inCombat() then pcall(finishDrag, hud) else pendingDragStop = true end
+        end
+        applyHUDVisibilityAlpha()
+    elseif event == "CVAR_UPDATE" then
+        if not Safe.readable(unit) or type(unit) ~= "string" or unit:lower() == "unitsurnameown" then refreshVitals() end
+    elseif event == "UPDATE_BINDINGS" or event == "ACTIONBAR_SLOT_CHANGED"
+        or event == "ACTIONBAR_PAGE_CHANGED" or event == "UPDATE_BONUS_ACTIONBAR" then
+        KeyBindings.clear(hud); KeyBindings.markDirty()
+    elseif event == "TRAIT_CONFIG_UPDATED" or event == "ACTIVE_COMBAT_CONFIG_CHANGED"
+        or event == "ACTIVE_PLAYER_SPECIALIZATION_CHANGED" or event == "PLAYER_TALENT_UPDATE"
+        or event == "CHARACTER_POINTS_CHANGED" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
+        handleSpecOrSpellChange()
+    elseif event == "SPELL_UPDATE_COOLDOWN" or event == "SPELLS_CHANGED"
+        or event == "UPDATE_SHAPESHIFT_FORMS" or event == "UPDATE_SHAPESHIFT_FORM" then
+        if event ~= "SPELL_UPDATE_COOLDOWN" then KeyBindings.clear(hud); KeyBindings.markDirty() end
+        if event == "SPELLS_CHANGED" then handleSpecOrSpellChange() end
+        ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
+        refreshCooldowns(); refreshUsabilityAll(); refreshRotationHighlight()
+    elseif event == "UPDATE_MULTI_CAST_ACTIONBAR" then
+        ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
+        refreshCooldowns(); refreshUsabilityAll()
+    elseif event == "PLAYER_TOTEM_UPDATE" then
+        ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
+        if NativeBridge.needsTotemRecheck() and character and character.enabled and hud and hud:IsShown() then
+            updateNativeFrames(true)
+        end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "PLAYER_EQUIPMENT_CHANGED"
+        or event == "WEAPON_ENCHANT_CHANGED" or event == "WEAPON_SLOT_CHANGED"
+        or event == "GET_ITEM_INFO_RECEIVED" or event == "UNIT_INVENTORY_CHANGED" then
+        ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
+        if event == "UNIT_SPELLCAST_SUCCEEDED" and Safe.readable(unit) and unit == "player" then
+            refreshRotationHighlight()
+        end
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_TARGET_CHANGED" or event == "ADDON_LOADED" then
+        if event ~= "PLAYER_TARGET_CHANGED" then
+            KeyBindings.clear(hud); KeyBindings.markDirty(); KeyBindings.installHooks(getKeyState)
+        end
+        local previousNotice = NativeBridge.getNotice()
+        if character and character.enabled and hud and hud:IsShown() then updateNativeFrames(true) end
+        if previousNotice ~= NativeBridge.getNotice() then notify() end
+        ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
+        refreshVitals(); refreshUsabilityAll(); refreshRotationHighlight()
+    elseif event == "UNIT_HEAL_PREDICTION" or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then
+        if Safe.readable(unit) and type(unit) == "string" then
+            local samePlayer = Safe.call(UnitIsUnit, unit, "player")
+            local sameTarget = Safe.call(UnitIsUnit, unit, "target")
+            if unit == "player" or unit == "target" or samePlayer == true or sameTarget == true then
+                refreshVitals()
+            end
+        end
+    elseif event:match("^UNIT_") then
+        if Safe.readable(unit) and (unit == "player" or unit == "target") then refreshVitals() end
+    else
+        refreshVitals()
+    end
+end)
+
+local pulseElapsed = 0
+local usabilityElapsed = 0
+local rotationElapsed = 0
+driver:SetScript("OnUpdate", function(_, elapsed)
+    if not hud then return end
+    if not hud:IsShown() then
+        ClassPlugins.DispatchUpdate(hud, elapsed)
+        KeyBindings.clear(hud)
+        return
+    end
+    ClassPlugins.DispatchUpdate(hud, elapsed)
+    KeyBindings.tick(hud, elapsed)
+    if RotationAdvisor and type(RotationAdvisor.HasActiveGlow) == "function" and RotationAdvisor.HasActiveGlow() then
+        pulseElapsed = pulseElapsed + elapsed
+        if pulseElapsed >= 0.05 then
+            pulseElapsed = 0
+            local now = type(GetTime) == "function" and Safe.call(GetTime) or nil
+            if Safe.finite(now) then RotationAdvisor.PulseGlows(now) end
+        end
+    end
+    rotationElapsed = rotationElapsed + elapsed
+    if rotationElapsed >= 0.20 then
+        rotationElapsed = 0
+        refreshRotationHighlight()
+    end
+    usabilityElapsed = usabilityElapsed + elapsed
+    if usabilityElapsed < 0.25 then return end
+    usabilityElapsed = 0
+    if KeyBindings.isDirty() and character then KeyBindings.refresh(hud, character.slots, #hud.slots, validSlot) end
+    ClassPlugins.DispatchTimerTick(hud)
+    if character then
+        for _, slot in ipairs(hud.slots) do trackReadyFlash(slot, slot.spellID) end
+    end
+    refreshUsabilityAll()
+end)
+
+-- Shared bidirectional CC overlay on the Bronze HUD center resource orb (Decision D1).
+local function ensureOrbCCBadge(frame)
+    local orb = frame and (frame.primary or frame.orb)
+    if not orb or frame.ccBadge then return end
+    local badge = CreateFrame("Frame", nil, orb)
+    badge:SetSize(92, 18)
+    badge:SetPoint("BOTTOM", orb, "BOTTOM", 0, 10)
+    if type(orb.GetFrameLevel) == "function" then
+        badge:SetFrameLevel(orb:GetFrameLevel() + 8)
+    end
+    local bg = badge:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.55, 0.34, 0.06, 0.92)
+    local txt = badge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    txt:SetPoint("CENTER", 0, 0)
+    txt:SetWidth(88)
+    if type(txt.SetWordWrap) == "function" then txt:SetWordWrap(false) end
+    badge.bg, badge.text = bg, txt
+    badge:Hide()
+    frame.ccBadge = badge
+end
+
+local function updateOrbCCOverlay(frame)
+    local orb = frame and (frame.primary or frame.orb)
+    if not orb then return end
+    ensureOrbCCBadge(frame)
+    if not frame.ccBadge then return end
+    local banner = frame.compactResource and frame.compactResource.ccBanner
+    local showOverlay = toolbox.DB and toolbox.DB.Get("hud", "ccOverlayOnBronze", true) == true
+    if not showOverlay or not toolbox.Control or not frame:IsShown() then
+        frame.ccBadge:Hide()
+        if banner then banner:Hide() end
+        return
+    end
+    local eff = toolbox.Control.GetCurrentEffect()
+    if not eff then
+        frame.ccBadge:Hide()
+        if banner then banner:Hide() end
+        return
+    end
+    local isSelf = eff.kind == "Self"
+    local r, g, b = isSelf and 0.62 or 0.58, isSelf and 0.12 or 0.36, isSelf and 0.12 or 0.06
+    local label = eff.name or (isSelf and "自身受控" or "目标受控")
+    local textStr
+    if eff.ends then
+        local left = math.max(0, eff.ends - GetTime())
+        textStr = string.format("%s %.1fs", label, left)
+    else
+        textStr = label
+    end
+    if frame.activeMode == "monitorOnly" and banner then
+        frame.ccBadge:Hide()
+        banner.bg:SetColorTexture(r, g, b, 0.96)
+        banner.text:SetText(textStr)
+        banner:Show()
+    else
+        if banner then banner:Hide() end
+        frame.ccBadge.bg:SetColorTexture(r, g, b, 0.94)
+        frame.ccBadge.text:SetText(textStr)
+        frame.ccBadge:Show()
+    end
+end
+
+if toolbox.Events and type(toolbox.Events.ScheduleInterval) == "function" then
+    toolbox.Events.ScheduleInterval("BronzeHUDCC", 0.1, function()
+        if hud and hud:IsShown() then updateOrbCCOverlay(hud) end
+    end)
+    toolbox.Events.On("BronzeHUDZones", "SETTINGS_CHANGED", function(section, key)
+        if section == "hud" then
+            if key == "hideNativeFrames" and hud and not Safe.inCombat() then
+                updateNativeFrames(hud:IsShown())
+            end
+            toolbox.relayoutBronzeHUDZones()
+            refreshRotationHighlight()
+            applyHUDVisibilityAlpha()
+        end
+    end)
+    toolbox.Events.On("BronzeHUDZones", "PROFILE_CHANGED", function()
+        toolbox.relayoutBronzeHUDZones()
+        refreshRotationHighlight()
+    end)
+end
+
+toolbox.Module.Register("hud.bronze", {domain = "hud", title = "铜金六区动态战斗 HUD", isEnabled = function() return character ~= nil and character.enabled == true end})
+
+
+function toolbox.setHUDLayoutMode(mode)
+    if mode ~= "fullBronze" and mode ~= "monitorOnly" then return false, "无效的形态" end
+    if Safe.inCombat() then return false, "战斗中无法切换形态" end
+    if hud then
+        hud.activeMode = mode
+        layoutZones()
+        updateNativeFrames(hud:IsShown())
+        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshRotationHighlight()
+    end
+    notify()
+    return true
+end
+
+function toolbox.getHUDState()
+    local z = toolbox.getHUDZones() or {}
+    z.mode = getActiveMode()
+    z.enabled = character ~= nil and character.enabled == true
+    z.scale = DB and DB.Get("hud", "scale", 1.0) or 1.0
+    z.monitorWidth = DB and DB.Get("hud", "monitorWidth", 376) or 376
+    return z
+end
+
+function toolbox.importHUDZonesTable(zonesTbl)
+    if Safe.inCombat() then return false, "战斗中无法导入六区" end
+    if type(zonesTbl) ~= "table" then return false, "导入数据无效" end
+    local config, err = currentData()
+    if not config then return false, err end
+    local spec = ensureActiveSpec(config)
+    if not spec then return false, "专精数据暂不可用" end
+    for _, zk in ipairs({"zone2", "zone3", "zone4", "zone5", "zone6"}) do
+        if type(zonesTbl[zk]) == "table" then
+            spec[zk] = sanitizeZoneList(zonesTbl[zk])
+        end
+    end
+    spec.customized = true
+    syncLegacyMirror(config, spec)
+    if hud then
+        layoutZones()
+        refreshCooldowns()
+        refreshUsabilityAll()
+    end
+    notify()
+    return true
+end
+
+function toolbox.refreshHUDVisibility()
+    applyHUDVisibilityAlpha()
+end

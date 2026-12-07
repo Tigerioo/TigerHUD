@@ -1,0 +1,33 @@
+-- Dual-Form Combat HUD 3-way orchestrator ("fullBronze" | "monitorOnly" | "off").
+local _, TigerHUD = ...
+local Safe = TigerHUD.Safe
+local Events = TigerHUD.Events
+local DB = TigerHUD.DB
+
+local HUDCore = {}
+TigerHUD.HUDCore = HUDCore
+
+function TigerHUD.applyHUDMode(mode)
+    if Safe.inCombat() then
+        Events.RunOutOfCombat("HUDCore.applyHUDMode", function() TigerHUD.applyHUDMode(DB.GetHUDMode()) end)
+        return false, "战斗中已加入脱战队列"
+    end
+    mode = mode or DB.GetHUDMode()
+    if mode == "fullBronze" or mode == "monitorOnly" then
+        if type(TigerHUD.setHUDLayoutMode) == "function" then
+            local ok, reason = TigerHUD.setHUDLayoutMode(mode)
+            if ok == false then return false, reason end
+        end
+        if type(TigerHUD.setHUDEnabled) == "function" then
+            local ok, reason = TigerHUD.setHUDEnabled(true)
+            if ok == false then return false, reason end
+        end
+    else
+        if type(TigerHUD.setHUDEnabled) == "function" then pcall(TigerHUD.setHUDEnabled, false) end
+    end
+    return true
+end
+
+Events.RegisterEvent("HUDCore", "PLAYER_LOGIN", function()
+    TigerHUD.applyHUDMode(DB.GetHUDMode())
+end)

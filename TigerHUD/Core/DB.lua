@@ -1,0 +1,436 @@
+-- Slim Dual-Track SavedVariables, Profile Engine & Share String Codec for TigerHUD v1.0.
+-- Account-wide profiles & per-character HUD zone layouts live in TigerHUDAccountDB.
+-- Per-character buff watchlists & class options live in TigerHUDDB.
+local _, TigerHUD = ...
+local Safe = TigerHUD.Safe
+local Events = TigerHUD.Events
+local Theme = TigerHUD.Theme
+local ConflictGuard = TigerHUD.ConflictGuard
+
+local DB = {}
+TigerHUD.DB = DB
+
+local ACCOUNT_SCHEMA = 1
+local CHAR_SCHEMA = 1
+local DEFAULT_PROFILE = "Default"
+local initialized = false
+
+local function copyTable(src)
+    if type(src) ~= "table" then return src end
+    local out = {}
+    for k, v in pairs(src) do out[k] = copyTable(v) end
+    return out
+end
+
+local function mergeDefaults(target, defaults)
+    if type(target) ~= "table" then return copyTable(defaults) end
+    for k, v in pairs(defaults) do
+        if type(v) == "table" then
+            if type(target[k]) ~= "table" then
+                target[k] = copyTable(v)
+            else
+                mergeDefaults(target[k], v)
+            end
+        elseif target[k] == nil then
+            target[k] = v
+        end
+    end
+    return target
+end
+
+function DB.DefaultProfile()
+    return {
+        theme = "foreverBronze",
+        hud = {
+            mode = "auto",               -- "auto" (resolves on first run) | "fullBronze" | "monitorOnly" | "off"
+            scale = 1.0,                 -- 0.70..1.40
+            visibilityMode = "always",   -- "always" | "fade" | "combatOrTarget"
+            oocAlpha = 0.35,             -- 0.0..1.0
+            clickThrough = false,        -- true = pure WeakAuras mouse-through (no click capture)
+            hideNativeFrames = false,    -- STRICTLY opt-in, auto-locked off if ElvUI/NDui/SUF detected
+            showCastbars = true,         -- fullBronze only
+            showTargetExtras = true,     -- fullBronze only (TargetState + TargetOfTarget)
+            showClassPlugins = true,     -- both modes (ComboPoints / Totems / Imbue / Stance)
+            monitorShowResource = true,  -- monitorOnly: 376x20 compact resource bar
+            monitorShowSwingBar = true,  -- monitorOnly: 376x6 dual-track linear swing bar
+            monitorWidth = 376,          -- 320..440 (Lulu/Luxthos compact column width)
+            selfCC = true,
+            targetCC = true,
+            selfCCFirst = true,
+            ccOverlayOnBronze = true,
+            swingTimer = true,
+            swingShowOffHand = true,
+            swingShowTime = true,
+            swingTimePos = "bottom",     -- "bottom" | "below" | "top"
+            swingTimeFormat = "decimal", -- "decimal" | "plain" | "total"
+            swingTimeSize = 13,          -- 10..20
+            zoneAlign = "towardCenter",  -- "towardCenter" | "outward" | "center"
+            zoneAutoFilterLearned = true,
+            zone2Enabled = true,
+            rotationEnabled = true,
+            rotationMode = "auto",       -- "auto" | "st" | "aoe"
+            rotationSource = "auto",     -- "auto" | "tigerhud"
+            rotationGlowStyle = "gold",  -- "gold" | "cyan" | "crimson"
+            rotationOnlyOnHUD = true,
+            rotationShowBadge = false,
+            rotationPreCombat = true,
+            locked = true,
+            minimapButton = true,
+        },
+        unitFrames = {
+            totEnabled = true,
+        },
+        auras = {
+            buffMonitorEnabled = true,
+        },
+    }
+end
+
+function DB.DefaultChar()
+    return {
+        schemaVersion = CHAR_SCHEMA,
+        buffWatch = {
+            enabled = true,
+            displayMode = "always",
+            spells = {},
+            kinds = {},
+        },
+        classOptions = {
+            totemPlaceholder = "text", -- "text" | "glyph"
+        },
+    }
+end
+
+local function normalizeMode(mode)
+    if mode == "fullBronze" or mode == "monitorOnly" or mode == "off" then
+        return mode
+    end
+    if mode == "bronzeCombat" then return "fullBronze" end
+    if ConflictGuard and type(ConflictGuard.RecommendedMode) == "function" then
+        return ConflictGuard.RecommendedMode()
+    end
+    return "fullBronze"
+end
+
+function DB.Ensure()
+    if type(TigerHUDAccountDB) ~= "table" then TigerHUDAccountDB = {} end
+    if type(TigerHUDDB) ~= "table" then TigerHUDDB = {} end
+    local adb = TigerHUDAccountDB
+    local cdb = TigerHUDDB
+    local guid = Safe.playerGUID()
+
+    if type(adb.profiles) ~= "table" then adb.profiles = {} end
+    if type(adb.profileKeys) ~= "table" then adb.profileKeys = {} end
+
+    local firstRun = not adb.profiles[DEFAULT_PROFILE]
+    if firstRun then
+        adb.profiles[DEFAULT_PROFILE] = DB.DefaultProfile()
+    end
+
+    for name, profile in pairs(adb.profiles) do
+        adb.profiles[name] = mergeDefaults(profile, DB.DefaultProfile())
+        local hudCfg = adb.profiles[name].hud
+        if hudCfg.mode == "auto" or hudCfg.mode == "bronzeCombat" then
+            hudCfg.mode = normalizeMode(hudCfg.mode)
+        end
+        if not Safe.finite(hudCfg.scale) then hudCfg.scale = 1.0 end
+        hudCfg.scale = math.max(0.70, math.min(1.40, hudCfg.scale))
+        if not Safe.finite(hudCfg.oocAlpha) then hudCfg.oocAlpha = 0.35 end
+        hudCfg.oocAlpha = math.max(0.0, math.min(1.0, hudCfg.oocAlpha))
+        if not Safe.finite(hudCfg.monitorWidth) then hudCfg.monitorWidth = 376 end
+        hudCfg.monitorWidth = math.max(320, math.min(440, math.floor(hudCfg.monitorWidth + 0.5)))
+    end
+
+    if guid then
+        local chosen = adb.profileKeys[guid]
+        if type(chosen) ~= "string" or not adb.profiles[chosen] then
+            adb.profileKeys[guid] = DEFAULT_PROFILE
+        end
+    end
+    adb.schemaVersion = ACCOUNT_SCHEMA
+
+    mergeDefaults(cdb, DB.DefaultChar())
+    cdb.schemaVersion = CHAR_SCHEMA
+    if type(cdb.buffWatch) ~= "table" then cdb.buffWatch = DB.DefaultChar().buffWatch end
+    if type(cdb.buffWatch.spells) ~= "table" then cdb.buffWatch.spells = {} end
+    if type(cdb.buffWatch.kinds) ~= "table" then cdb.buffWatch.kinds = {} end
+    if type(cdb.classOptions) ~= "table" then cdb.classOptions = {totemPlaceholder = "text"} end
+
+    initialized = true
+    return adb, cdb
+end
+
+function DB.GetAccount()
+    local adb = DB.Ensure()
+    return adb
+end
+
+function DB.GetChar()
+    local _, cdb = DB.Ensure()
+    return cdb
+end
+
+function DB.GetActiveProfileName()
+    local adb = DB.Ensure()
+    local guid = Safe.playerGUID()
+    local name = guid and adb.profileKeys[guid]
+    if type(name) == "string" and adb.profiles[name] then return name end
+    return DEFAULT_PROFILE
+end
+
+function DB.GetProfile(name)
+    local adb = DB.Ensure()
+    local target = name or DB.GetActiveProfileName()
+    if type(adb.profiles[target]) ~= "table" then target = DEFAULT_PROFILE end
+    return adb.profiles[target], target
+end
+
+function DB.ListProfiles()
+    local adb = DB.Ensure()
+    local names = {}
+    for name in pairs(adb.profiles) do names[#names + 1] = name end
+    table.sort(names, function(a, b)
+        if a == DEFAULT_PROFILE then return true end
+        if b == DEFAULT_PROFILE then return false end
+        return a < b
+    end)
+    return names
+end
+
+function DB.Get(section, key, fallback)
+    local profile = DB.GetProfile()
+    if section == nil then return profile end
+    local bucket = profile[section]
+    if key == nil then return bucket end
+    if type(bucket) == "table" and bucket[key] ~= nil then return bucket[key] end
+    return fallback
+end
+
+function DB.Set(section, key, value)
+    local profile = DB.GetProfile()
+    if key == nil then
+        profile[section] = value
+    else
+        if type(profile[section]) ~= "table" then profile[section] = {} end
+        profile[section][key] = value
+    end
+    if initialized then
+        Events.Emit("SETTINGS_CHANGED", section, key, value)
+    end
+    return true
+end
+
+function DB.GetHUDMode()
+    local mode = DB.Get("hud", "mode", "fullBronze")
+    return normalizeMode(mode)
+end
+
+function DB.SetHUDMode(mode)
+    if mode ~= "fullBronze" and mode ~= "monitorOnly" and mode ~= "off" then
+        return false, "无效的 HUD 形态"
+    end
+    if Safe.inCombat() then
+        Events.RunOutOfCombat("DB.SetHUDMode", function() DB.SetHUDMode(mode) end)
+        return false, "战斗中无法切换 HUD 形态，已加入脱战队列"
+    end
+    DB.Set("hud", "mode", mode)
+    if type(TigerHUD.applyHUDMode) == "function" then
+        return TigerHUD.applyHUDMode(mode)
+    end
+    return true
+end
+
+function DB.ApplyProfileToModules()
+    if Safe.inCombat() then
+        Events.RunOutOfCombat("DB.ApplyProfileToModules", DB.ApplyProfileToModules)
+        return false, "战斗中已加入脱战队列"
+    end
+    local profile = DB.GetProfile()
+    if Theme and type(profile.theme) == "string" then
+        Theme.Set(profile.theme)
+    end
+    if type(TigerHUD.applyHUDMode) == "function" then
+        pcall(TigerHUD.applyHUDMode, DB.GetHUDMode())
+    end
+    if type(TigerHUD.refreshBuffMonitorLayout) == "function" then
+        pcall(TigerHUD.refreshBuffMonitorLayout)
+    end
+    if type(TigerHUD.refreshTargetDebuffZone) == "function" then
+        pcall(TigerHUD.refreshTargetDebuffZone)
+    end
+    if type(TigerHUD.refreshSwingTimerSettings) == "function" then
+        pcall(TigerHUD.refreshSwingTimerSettings)
+    end
+    if type(TigerHUD.refreshMinimapButton) == "function" then
+        pcall(TigerHUD.refreshMinimapButton)
+    end
+    Events.Emit("PROFILE_CHANGED", DB.GetActiveProfileName())
+    return true
+end
+
+function DB.SwitchProfile(name)
+    if Safe.inCombat() then return false, "战斗中无法切换配置方案" end
+    local adb = DB.Ensure()
+    if type(name) ~= "string" or name == "" or not adb.profiles[name] then return false, "配置方案不存在" end
+    local guid = Safe.playerGUID()
+    if not guid then return false, "角色标识暂不可用" end
+    adb.profileKeys[guid] = name
+    return DB.ApplyProfileToModules()
+end
+
+function DB.CreateProfile(name, copyFrom)
+    if Safe.inCombat() then return false, "战斗中无法新建配置方案" end
+    local adb = DB.Ensure()
+    if type(name) ~= "string" then return false, "方案名称无效" end
+    name = name:match("^%s*(.-)%s*$")
+    if name == "" or #name > 32 then return false, "方案名称需为 1-32 个字符" end
+    if adb.profiles[name] then return false, "同名配置方案已存在" end
+    local source = copyFrom and adb.profiles[copyFrom] or DB.DefaultProfile()
+    adb.profiles[name] = mergeDefaults(copyTable(source), DB.DefaultProfile())
+    return DB.SwitchProfile(name)
+end
+
+function DB.CopyProfile(sourceName)
+    if Safe.inCombat() then return false, "战斗中无法复制配置方案" end
+    local adb = DB.Ensure()
+    if type(sourceName) ~= "string" or not adb.profiles[sourceName] then return false, "源方案不存在" end
+    local active = DB.GetActiveProfileName()
+    if active == sourceName then return false, "源方案与当前方案相同" end
+    adb.profiles[active] = mergeDefaults(copyTable(adb.profiles[sourceName]), DB.DefaultProfile())
+    return DB.ApplyProfileToModules()
+end
+
+function DB.DeleteProfile(name)
+    if Safe.inCombat() then return false, "战斗中无法删除配置方案" end
+    local adb = DB.Ensure()
+    if type(name) ~= "string" or name == DEFAULT_PROFILE or not adb.profiles[name] then
+        return false, "默认方案不可删除"
+    end
+    adb.profiles[name] = nil
+    for guid, chosen in pairs(adb.profileKeys) do
+        if chosen == name then adb.profileKeys[guid] = DEFAULT_PROFILE end
+    end
+    return DB.ApplyProfileToModules()
+end
+
+function DB.ResetProfile()
+    if Safe.inCombat() then return false, "战斗中无法重置配置方案" end
+    local adb = DB.Ensure()
+    local active = DB.GetActiveProfileName()
+    local fresh = DB.DefaultProfile()
+    fresh.hud.mode = normalizeMode("auto")
+    adb.profiles[active] = fresh
+    return DB.ApplyProfileToModules()
+end
+
+-- === Compact Pure-Lua Profile Share String Codec (THUD1:<checksum>:<payload>) ===
+-- Zero external dependencies; safe for NGA / B站 / QQ / in-game chat paste.
+
+local function adler32(str)
+    local a, b = 1, 0
+    for i = 1, #str do
+        a = (a + string.byte(str, i)) % 65521
+        b = (b + a) % 65521
+    end
+    return string.format("%04X%04X", b, a)
+end
+
+local function joinIDs(list)
+    if type(list) ~= "table" then return "" end
+    local parts = {}
+    for i = 1, math.min(#list, 12) do
+        if Safe.validID(list[i]) then parts[#parts + 1] = tostring(list[i]) end
+    end
+    return table.concat(parts, ",")
+end
+
+local function parseIDs(raw, limit)
+    local out = {}
+    if type(raw) ~= "string" or raw == "" then return out end
+    for token in raw:gmatch("[^,]+") do
+        local n = tonumber(token)
+        if Safe.validID(n) and #out < (limit or 8) then
+            out[#out + 1] = n
+        end
+    end
+    return out
+end
+
+function DB.ExportHUDString()
+    local profile = DB.GetProfile()
+    local hudCfg = profile.hud or {}
+    local state = type(TigerHUD.getHUDState) == "function" and TigerHUD.getHUDState() or {}
+    local zones = state.zones or {}
+    local fields = {
+        "m=" .. tostring(DB.GetHUDMode()),
+        "s=" .. string.format("%.2f", hudCfg.scale or 1.0),
+        "w=" .. tostring(hudCfg.monitorWidth or 376),
+        "a=" .. tostring(hudCfg.zoneAlign or "towardCenter"),
+        "v=" .. tostring(hudCfg.visibilityMode or "always"),
+        "o=" .. string.format("%.2f", hudCfg.oocAlpha or 0.35),
+        "c=" .. (hudCfg.clickThrough and "1" or "0"),
+        "r=" .. tostring(hudCfg.rotationMode or "auto"),
+        "g=" .. tostring(hudCfg.rotationGlowStyle or "gold"),
+        "z1=" .. joinIDs(zones.zone1),
+        "z2=" .. joinIDs(zones.zone2),
+        "z3=" .. joinIDs(zones.zone3),
+        "z4=" .. joinIDs(zones.zone4),
+        "z5=" .. joinIDs(zones.zone5),
+        "z6=" .. joinIDs(zones.zone6),
+    }
+    local payload = table.concat(fields, ";")
+    return "THUD1:" .. adler32(payload) .. ":" .. payload
+end
+
+function DB.ImportHUDString(encoded)
+    if Safe.inCombat() then return false, "战斗中无法导入配置串" end
+    if type(encoded) ~= "string" then return false, "配置串无效" end
+    local trimmed = encoded:gsub("^%s+", ""):gsub("%s+$", "")
+    local sum, payload = trimmed:match("^THUD1:([0-9A-Fa-f]+):(.+)$")
+    if not sum or not payload then
+        return false, "格式无效（需以 THUD1: 开头）"
+    end
+    if sum:upper() ~= adler32(payload) then
+        return false, "校验和失败，请确认配置串复制完整"
+    end
+    local kv = {}
+    for pair in payload:gmatch("[^;]+") do
+        local k, v = pair:match("^([a-z0-9]+)=(.*)$")
+        if k then kv[k] = v end
+    end
+
+    local profile = DB.GetProfile()
+    local hudCfg = profile.hud
+    if kv.m == "fullBronze" or kv.m == "monitorOnly" or kv.m == "off" then hudCfg.mode = kv.m end
+    local sc = tonumber(kv.s)
+    if Safe.finite(sc) then hudCfg.scale = math.max(0.70, math.min(1.40, sc)) end
+    local mw = tonumber(kv.w)
+    if Safe.finite(mw) then hudCfg.monitorWidth = math.max(320, math.min(440, math.floor(mw + 0.5))) end
+    if kv.a == "towardCenter" or kv.a == "outward" or kv.a == "center" then hudCfg.zoneAlign = kv.a end
+    if kv.v == "always" or kv.v == "fade" or kv.v == "combatOrTarget" then hudCfg.visibilityMode = kv.v end
+    local oa = tonumber(kv.o)
+    if Safe.finite(oa) then hudCfg.oocAlpha = math.max(0.0, math.min(1.0, oa)) end
+    if kv.c == "1" or kv.c == "0" then hudCfg.clickThrough = (kv.c == "1") end
+    if kv.r == "auto" or kv.r == "st" or kv.r == "aoe" then hudCfg.rotationMode = kv.r end
+    if kv.g == "gold" or kv.g == "cyan" or kv.g == "crimson" then hudCfg.rotationGlowStyle = kv.g end
+
+    -- Apply imported 6-zone spell lists into active spec & BuffMonitor
+    local z1 = parseIDs(kv.z1, 16)
+    if #z1 > 0 and type(TigerHUD.setBuffWatchFromPreset) == "function" then
+        local presetItems = {}
+        for _, id in ipairs(z1) do presetItems[#presetItems + 1] = {id = id, kind = "maintain"} end
+        pcall(TigerHUD.setBuffWatchFromPreset, presetItems, false)
+    end
+    if type(TigerHUD.importHUDZonesTable) == "function" then
+        pcall(TigerHUD.importHUDZonesTable, {
+            zone2 = parseIDs(kv.z2, 8),
+            zone3 = parseIDs(kv.z3, 8),
+            zone4 = parseIDs(kv.z4, 8),
+            zone5 = parseIDs(kv.z5, 8),
+            zone6 = parseIDs(kv.z6, 8),
+        })
+    end
+
+    DB.ApplyProfileToModules()
+    return true, "已导入 TigerHUD 配置串并刷新六区布局。"
+end

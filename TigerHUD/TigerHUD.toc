@@ -1,0 +1,58 @@
+## Interface: 16001
+## Title: |cffffd100TigerHUD|r
+## Notes: 《魔兽世界：无限》零冲突双形态六区战斗 HUD 与 WoWSims 27 专精内置循环插件：支持「完整铜金血球」与「露露/WA 极简纯监控」双形态，兼容 ElvUI / NDui / Cell / Plater / Bartender4 / Dominos 与暴雪原生界面。
+## Author: Tigerio
+## Version: 1.0.0
+## SavedVariables: TigerHUDAccountDB
+## SavedVariablesPerCharacter: TigerHUDDB
+## OptionalDeps: LibSharedMedia-3.0, TigerUI, ElvUI, NDui, Bartender4, Dominos
+
+# 1. Core Foundation & Theme
+Core\Safe.lua
+Core\Events.lua
+Core\ClassInfo.lua
+Core\Module.lua
+Theme\Media.lua
+Theme\Theme.lua
+Core\ConflictGuard.lua
+Core\DB.lua
+Core\API.lua
+
+# 2. Layout Engine & Config Shell Primitives
+Engine\LayoutEdit.lua
+Config\Widgets.lua
+
+# 3. Companions (Zero-Conflict Self-Drawn & Opt-In Native Bridge)
+Modules\Companions\NativeBridge.lua
+Modules\Companions\TargetState.lua
+Modules\Companions\TargetOfTarget.lua
+Modules\Companions\Castbars.lua
+
+# 4. Class Plugins (Dual-Mode Aware)
+Modules\ClassPlugins\Registry.lua
+Modules\ClassPlugins\ComboPoints.lua
+Modules\ClassPlugins\ShamanTotems.lua
+Modules\ClassPlugins\ShamanImbue.lua
+Modules\ClassPlugins\WarriorStance.lua
+
+# 5. Six-Zone Combat HUD, WoWSims Rotation & Swing Timer
+Modules\HUD\ControlTracker.lua
+Modules\HUD\SwingTimerRing.lua
+Modules\HUD\TalentSpecPresets.lua
+Modules\HUD\RotationAdvisor.lua
+Modules\HUD\TargetDebuffZone.lua
+Modules\HUD\KeyBindings.lua
+Modules\HUD\BronzeCombatHUD.lua
+Modules\HUD\HUDCore.lua
+Modules\Auras\BuffMonitor.lua
+
+# 6. Compact 3-Tab Config Center, ESC Integration & Diagnostics
+Config\Shell.lua
+Config\Pages\ZonesLayoutPage.lua
+Config\Pages\RotationSwingPage.lua
+Config\Pages\CompatProfilesPage.lua
+Meta\Diagnostics.lua
+Config\EntryPoints.lua
+
+# 7. Bootstrap
+Init.lua
