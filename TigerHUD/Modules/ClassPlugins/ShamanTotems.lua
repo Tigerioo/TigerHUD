@@ -187,21 +187,34 @@ local function refreshTotemFlyouts(frame)
         if flyout.upward then topFlyoutHeight = math.max(topFlyoutHeight, flyout.height or 0) end
     end
     frame.topFlyoutHeight = topFlyoutHeight
-    if frame.imbueWarning then
+    if type(toolbox.repositionShamanImbue) == "function" then
+        pcall(toolbox.repositionShamanImbue, frame)
+    elseif frame.imbueWarning and frame.activeMode ~= "monitorOnly" then
         frame.imbueWarning:ClearAllPoints()
         frame.imbueWarning:SetPoint("BOTTOM", frame, "TOP", 0, math.max(30, topFlyoutHeight + 4))
-        if type(frame.SetClampRectInsets) == "function" then
-            pcall(frame.SetClampRectInsets, frame, -15, 15, math.max(50, topFlyoutHeight + 26), -32)
-        end
     end
+    if frame.activeMode ~= "monitorOnly" and type(frame.SetClampRectInsets) == "function" then
+        pcall(frame.SetClampRectInsets, frame, -15, 15, math.max(50, topFlyoutHeight + 26), -32)
+    end
+end
+
+local function isTotemPluginActive()
+    return not toolbox.DB or toolbox.DB.Get("hud", "showClassPlugins", true) ~= false
+end
+
+local function allowTotemFlyoutMouse()
+    if not isTotemPluginActive() then return false end
+    if toolbox.DB and toolbox.DB.Get("hud", "clickThrough", false) == true then return false end
+    return true
 end
 
 local function safeRefreshTotemFlyouts(frame)
     if not frame or not frame.totemFlyouts or Safe.inCombat() then return end
     local ok = pcall(refreshTotemFlyouts, frame)
+    local mouseOK = ok and allowTotemFlyoutMouse()
     for _, flyout in ipairs(frame.totemFlyouts) do
-        pcall(flyout.handle.EnableMouse, flyout.handle, ok)
-        if not ok then pcall(flyout.popup.Hide, flyout.popup) end
+        pcall(flyout.handle.EnableMouse, flyout.handle, mouseOK)
+        if not mouseOK then pcall(flyout.popup.Hide, flyout.popup) end
     end
 end
 
@@ -248,7 +261,16 @@ local function updateTotems(frame)
     if not frame or not frame.totems then return end
     local class = Safe.playerClass()
     local isShaman = class == "SHAMAN"
-    local available = isShaman and type(GetTotemInfo) == "function"
+    if not isShaman or not isTotemPluginActive() then
+        for _, slot in ipairs(frame.totems) do
+            slot.finish = nil
+            slot.icon:Hide(); slot.glyph:Hide(); slot.placeholder:Hide()
+            slot.timer:SetText("")
+            slot.frame:Hide()
+        end
+        return
+    end
+    local available = type(GetTotemInfo) == "function"
     local cfg = hudContext and hudContext.getConfig and hudContext.getConfig()
     local iconPlaceholder = cfg and cfg.totemPlaceholderStyle == "icon"
     for _, slot in ipairs(frame.totems) do
@@ -332,8 +354,8 @@ ClassPlugins.Register({
     onModeChanged = function(hud)
         if not hud or not hud.totems or Safe.inCombat() then return end
         local isMonitor = hud.activeMode == "monitorOnly"
-        local enabled = not toolbox.DB or toolbox.DB.Get("hud", "showClassPlugins", true) ~= false
-        local anchor = isMonitor and (hud.compactResource or hud) or hud.primary
+        local enabled = isTotemPluginActive()
+        local anchor = isMonitor and ((hud.compactResource and hud.compactResource:IsShown()) and hud.compactResource or hud) or hud.primary
         for idx, slot in ipairs(hud.totems) do
             local pos = TOTEM_POSITIONS[idx]
             slot.frame:SetParent(isMonitor and (hud.monitorLayer or hud) or hud.primary)
@@ -375,10 +397,7 @@ ClassPlugins.Register({
         updateTotems(hud)
     end,
     onHUDStateChanged = function(hud)
-        if toolbox.DB and toolbox.DB.Get("hud", "showClassPlugins", true) == false and hud.totems then
-            for _, slot in ipairs(hud.totems) do slot.frame:Hide() end
-            return
-        end
+        if not Safe.inCombat() then safeRefreshTotemFlyouts(hud) end
         updateTotems(hud)
     end,
     onEvent = function(hud, event, unit, _, spellID)
@@ -421,4 +440,10 @@ ClassPlugins.Register({
 
 toolbox.refreshShamanTotems = updateTotems
 
-toolbox.Module.Register("classPlugins.totems", {domain = "combat", title = "萨满四元素图腾", isEnabled = function() return true end})
+toolbox.Module.Register("classPlugins.totems", {
+    domain = "combat",
+    title = "萨满四元素图腾",
+    isEnabled = function()
+        return Safe.playerClass() == "SHAMAN" and isTotemPluginActive()
+    end,
+})

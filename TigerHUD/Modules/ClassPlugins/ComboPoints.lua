@@ -21,12 +21,9 @@ local function slotCount()
     return DEFAULT_SLOTS
 end
 
-local function createOrbSlot(parent, index, count)
-    local size, gap = 16, 4
-    local total = count * size + (count - 1) * gap
+local function createOrbSlot(parent)
     local slot = CreateFrame("Frame", nil, parent)
-    slot:SetSize(size, size)
-    slot:SetPoint("LEFT", parent, "CENTER", -total / 2 + (index - 1) * (size + gap), 0)
+    slot:SetSize(16, 16)
     local back = slot:CreateTexture(nil, "BACKGROUND")
     back:SetAllPoints()
     back:SetTexture(MEDIA .. "OrbFill.tga")
@@ -42,17 +39,13 @@ local function createOrbSlot(parent, index, count)
     rim:SetTexture(MEDIA .. "OrbRing.tga")
     rim:SetVertexColor(0.84, 0.68, 0.42, 0.95)
     slot.fill = fill
+    slot:Hide()
     return slot
 end
 
-local function createBarSegment(parent, index, count, totalW)
-    local gap = 3
-    local segW = math.floor((totalW - (count - 1) * gap) / count)
-    local actualW = segW * count + (count - 1) * gap
-    local startX = math.floor((totalW - actualW) / 2)
+local function createBarSegment(parent)
     local seg = CreateFrame("Frame", nil, parent)
-    seg:SetSize(segW, 8)
-    seg:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", startX + (index - 1) * (segW + gap), 0)
+    seg:SetSize(72, 8)
     local border = seg:CreateTexture(nil, "BACKGROUND")
     border:SetAllPoints()
     border:SetColorTexture(0.02, 0.02, 0.02, 0.95)
@@ -67,6 +60,7 @@ local function createBarSegment(parent, index, count, totalW)
     fill:SetVertexColor(0.96, 0.78, 0.22, 1)
     fill:Hide()
     seg.fill = fill
+    seg:Hide()
     return seg
 end
 
@@ -89,17 +83,46 @@ local function attachHUDCombo(hud)
 
     local function ensureOrbSlots(targetCount)
         if orbCount == targetCount then return end
-        for _, slot in ipairs(orbSlots) do slot:Hide() end
-        orbSlots, orbCount = {}, targetCount
-        for i = 1, orbCount do orbSlots[i] = createOrbSlot(fullHolder, i, orbCount) end
+        orbCount = targetCount
+        local size, gap = 16, 4
+        local total = orbCount * size + (orbCount - 1) * gap
+        for i = 1, orbCount do
+            local slot = orbSlots[i]
+            if not slot then
+                slot = createOrbSlot(fullHolder)
+                orbSlots[i] = slot
+            end
+            slot:ClearAllPoints()
+            slot:SetPoint("LEFT", fullHolder, "CENTER", -total / 2 + (i - 1) * (size + gap), 0)
+            slot:Show()
+        end
+        for i = orbCount + 1, #orbSlots do
+            orbSlots[i]:Hide()
+        end
     end
 
     local function ensureBarSegs(targetCount, width)
         if barCount == targetCount and barWidth == width then return end
-        for _, seg in ipairs(barSegs) do seg:Hide() end
-        barSegs, barCount, barWidth = {}, targetCount, width
+        barCount, barWidth = targetCount, width
         monHolder:SetSize(width, 8)
-        for i = 1, barCount do barSegs[i] = createBarSegment(monHolder, i, barCount, width) end
+        local gap = 3
+        local segW = math.max(8, math.floor((width - (barCount - 1) * gap) / barCount))
+        local actualW = segW * barCount + (barCount - 1) * gap
+        local startX = math.floor((width - actualW) / 2)
+        for i = 1, barCount do
+            local seg = barSegs[i]
+            if not seg then
+                seg = createBarSegment(monHolder)
+                barSegs[i] = seg
+            end
+            seg:SetSize(segW, 8)
+            seg:ClearAllPoints()
+            seg:SetPoint("BOTTOMLEFT", monHolder, "BOTTOMLEFT", startX + (i - 1) * (segW + gap), 0)
+            seg:Show()
+        end
+        for i = barCount + 1, #barSegs do
+            barSegs[i]:Hide()
+        end
     end
 
     local function activeClass()
@@ -144,7 +167,8 @@ local function attachHUDCombo(hud)
             monHolder:SetShown(showBar)
             if showBar then
                 local isMax = current >= maxPts and current > 0
-                for i, seg in ipairs(barSegs) do
+                for i = 1, barCount do
+                    local seg = barSegs[i]
                     if i <= current then
                         if isMax then
                             seg.fill:SetVertexColor(1.00, 0.56, 0.16, 1)
@@ -164,7 +188,8 @@ local function attachHUDCombo(hud)
             if not hasTarget then fullHolder:Hide(); return end
             ensureOrbSlots(maxPts)
             fullHolder:Show()
-            for i, slot in ipairs(orbSlots) do
+            for i = 1, orbCount do
+                local slot = orbSlots[i]
                 if i <= current then slot.fill:Show() else slot.fill:Hide() end
             end
         end
@@ -202,4 +227,11 @@ ClassPlugins.Register({
     end,
 })
 
-TigerHUD.Module.Register("classPlugins.combo", {domain = "combat", title = "连击点插件", isEnabled = function() return true end})
+TigerHUD.Module.Register("classPlugins.combo", {
+    domain = "combat",
+    title = "连击点插件",
+    isEnabled = function()
+        local c = Safe.playerClass()
+        return (c == "ROGUE" or c == "DRUID") and (not DB or DB.Get("hud", "showClassPlugins", true) ~= false)
+    end,
+})

@@ -89,6 +89,8 @@ local function repositionImbue(hud)
     end
 end
 
+TigerHUD.repositionShamanImbue = repositionImbue
+
 local function updateImbueWarning(hud)
     if not hud or not hud.imbueWarning then return end
     if (DB and DB.Get("hud", "showClassPlugins", true) == false) or not imbueKnown() then
@@ -145,4 +147,10 @@ ClassPlugins.Register({
     end,
 })
 
-TigerHUD.Module.Register("classPlugins.imbue", {domain = "combat", title = "萨满武器附魔提醒", isEnabled = function() return true end})
+TigerHUD.Module.Register("classPlugins.imbue", {
+    domain = "combat",
+    title = "萨满武器附魔提醒",
+    isEnabled = function()
+        return Safe.playerClass() == "SHAMAN" and (not DB or DB.Get("hud", "showClassPlugins", true) ~= false)
+    end,
+})

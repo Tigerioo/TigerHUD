@@ -1,23 +1,10 @@
 -- A secure, compact unit frame attached to the target health bar.
 local _, toolbox = ...
+local Safe = toolbox.Safe
+local DB = toolbox.DB
 local MEDIA = toolbox.Media.BRONZE_DIR
 
-local function readable(value)
-    if type(issecretvalue) ~= "function" then return true end
-    local ok, secret = pcall(issecretvalue, value)
-    return ok and not secret
-end
-
-local function call(fn, ...)
-    if type(fn) ~= "function" then return nil end
-    local ok, a, b, c = pcall(fn, ...)
-    if ok then return a, b, c end
-end
-
-local function finite(value)
-    return readable(value) and type(value) == "number" and value == value
-        and value > -math.huge and value < math.huge
-end
+local readable, call, finite = Safe.readable, Safe.callRaw, Safe.finite
 
 local function update(panel)
     local unit, bar = "targettarget", panel.bar
@@ -109,6 +96,7 @@ function toolbox.attachTargetOfTarget(hud)
         events:RegisterEvent(event)
     end
     events:SetScript("OnEvent", function(_, event, unit)
+        if not panel:IsVisible() then return end
         if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_TARGET_CHANGED"
             or (readable(unit) and ((event == "UNIT_TARGET" and unit == "target") or unit == "targettarget")) then
             update(panel)
@@ -126,4 +114,10 @@ function toolbox.attachTargetOfTarget(hud)
     return true
 end
 
-toolbox.Module.Register("unitFrames.tot", {domain = "combat", title = "目标的目标框体", isEnabled = function() return true end})
+toolbox.Module.Register("unitFrames.tot", {
+    domain = "combat",
+    title = "目标的目标框体",
+    isEnabled = function()
+        return DB and DB.GetHUDMode() == "fullBronze" and DB.Get("hud", "showTargetExtras", true) ~= false
+    end,
+})

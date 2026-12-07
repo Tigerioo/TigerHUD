@@ -7,6 +7,12 @@ TigerHUD.ClassPlugins = ClassPlugins
 
 local plugins = {}
 local order = {}
+local cachedClass
+
+local function currentClass()
+    if not cachedClass then cachedClass = Safe.playerClass() end
+    return cachedClass
+end
 
 function ClassPlugins.Register(spec)
     if type(spec) ~= "table" or type(spec.id) ~= "string" then return false end
@@ -28,7 +34,7 @@ function ClassPlugins.MatchesClass(spec, classToken)
 end
 
 function ClassPlugins.ListForCurrentClass()
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     local result = {}
     for _, id in ipairs(order) do
         local spec = plugins[id]
@@ -40,7 +46,7 @@ function ClassPlugins.ListForCurrentClass()
 end
 
 function ClassPlugins.AttachAll(hud, ctx)
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     for _, id in ipairs(order) do
         local spec = plugins[id]
         if ClassPlugins.MatchesClass(spec, classToken) and type(spec.attach) == "function" then
@@ -51,7 +57,7 @@ end
 
 function ClassPlugins.DispatchEvent(hud, event, ...)
     if not hud then return end
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     for _, id in ipairs(order) do
         local spec = plugins[id]
         if ClassPlugins.MatchesClass(spec, classToken) and type(spec.onEvent) == "function" then
@@ -62,7 +68,7 @@ end
 
 function ClassPlugins.DispatchUpdate(hud, elapsed)
     if not hud then return end
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     for _, id in ipairs(order) do
         local spec = plugins[id]
         if ClassPlugins.MatchesClass(spec, classToken) and type(spec.onUpdate) == "function" then
@@ -73,7 +79,7 @@ end
 
 function ClassPlugins.DispatchTimerTick(hud)
     if not hud then return end
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     for _, id in ipairs(order) do
         local spec = plugins[id]
         if ClassPlugins.MatchesClass(spec, classToken) and type(spec.onTimerTick) == "function" then
@@ -84,7 +90,7 @@ end
 
 function ClassPlugins.DispatchHUDStateChanged(hud)
     if not hud then return end
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     for _, id in ipairs(order) do
         local spec = plugins[id]
         if ClassPlugins.MatchesClass(spec, classToken) and type(spec.onHUDStateChanged) == "function" then
@@ -95,7 +101,7 @@ end
 
 function ClassPlugins.DispatchModeChanged(hud, mode)
     if not hud then return end
-    local classToken = Safe.playerClass()
+    local classToken = currentClass()
     for _, id in ipairs(order) do
         local spec = plugins[id]
         if ClassPlugins.MatchesClass(spec, classToken) and type(spec.onModeChanged) == "function" then

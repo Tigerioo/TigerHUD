@@ -1,5 +1,7 @@
 -- Lightweight target details; all unit data remains client-provided.
 local _, toolbox = ...
+local Safe = toolbox.Safe
+local DB = toolbox.DB
 local MEDIA = toolbox.Media.BRONZE_DIR
 -- Player debuffs center on the left wing of the 48-pixel player health panel;
 -- Target ordinary buffs and misc debuffs tuck compactly above/below the right-wing ToT
@@ -9,35 +11,7 @@ local TARGET_DEBUFF_SIZE, TARGET_DEBUFF_SPACING = 28, 3
 local DEBUFF_TOP_OFFSET = (DEBUFF_SIZE - 48) / 2
 local BUFF_SIZE, BUFF_SPACING, BUFF_COUNT = 24, 3, 4
 
-local function readable(value)
-    if type(issecretvalue) ~= "function" then return true end
-    local ok, secret = pcall(issecretvalue, value)
-    return ok and not secret
-end
-
-local function call(fn, ...)
-    if type(fn) ~= "function" then return nil, nil end
-    local ok, a, b = pcall(fn, ...)
-    if not ok then return nil, nil end
-    return a, b
-end
-
-local function tableOK(value)
-    if not readable(value) or type(value) ~= "table" then return false end
-    if type(canaccesstable) ~= "function" then return true end
-    local ok, result = pcall(canaccesstable, value)
-    return ok and readable(result) and result == true
-end
-
-local function field(value, key)
-    local ok, result = pcall(function() return value[key] end)
-    if ok and readable(result) then return result end
-end
-
-local function finite(value)
-    return readable(value) and type(value) == "number" and value == value
-        and value > -math.huge and value < math.huge
-end
+local readable, call, tableOK, field, finite = Safe.readable, Safe.call2, Safe.tableOK, Safe.field, Safe.finite
 
 local function createAuraCooldown(parent, relative)
     local cooldown = CreateFrame("Cooldown", nil, parent, "CooldownFrameTemplate")
@@ -95,14 +69,6 @@ function toolbox.attachHUDTargetState(hud)
     state:EnableMouse(false)
     local targetPanel = hud.target:GetParent()
     if not targetPanel then return false, "目标框不可用" end
-    local text = state:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    text:SetPoint("TOPLEFT", targetPanel, "TOPLEFT", 8, -3)
-    text:SetWidth(180)
-    text:SetJustifyH("LEFT")
-    if type(text.SetWordWrap) == "function" then text:SetWordWrap(false) end
-    if type(text.SetMaxLines) == "function" then text:SetMaxLines(1) end
-    text:SetText("")
-    state.text = text
     local icons = {}
     for i = 1, BUFF_COUNT do
         local slot = CreateFrame("Frame", nil, state)
@@ -259,7 +225,7 @@ function toolbox.attachHUDTargetState(hud)
         if buffOK and buffs then targetBuffContainer = buffs; buffHolder:Show() end
     end
     local auraStatus = state:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    auraStatus:SetPoint("LEFT", targetPanel, "BOTTOMLEFT", BUFF_COUNT * (BUFF_SIZE + BUFF_SPACING), -BUFF_SIZE / 2)
+    auraStatus:SetPoint("BOTTOMLEFT", targetPanel, "RIGHT", 8, 17)
     auraStatus:SetText("")
     state.auraStatus = auraStatus
 
@@ -326,7 +292,6 @@ function toolbox.attachHUDTargetState(hud)
     local function update()
         local exists = call(UnitExists, "target")
         if not readable(exists) or exists ~= true then
-            text:SetText("")
             clearAuras()
             updateDebuffs("target")
             return
@@ -337,6 +302,7 @@ function toolbox.attachHUDTargetState(hud)
 
     events:SetScript("OnEvent", function(_, event, unit)
         if event == "PLAYER_REGEN_ENABLED" then setupTargetAuraContainer() end
+        if not state:IsVisible() then return end
         -- The unit token stays "target" across target changes; ask the client
         -- container to rebuild rather than reading or hiding its restricted frames.
         if event == "PLAYER_TARGET_CHANGED" and targetAuraContainer then
@@ -353,6 +319,12 @@ function toolbox.attachHUDTargetState(hud)
         update()
         if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then updateDebuffs("player") end
     end)
+    if type(state.HookScript) == "function" then
+        state:HookScript("OnShow", function()
+            update()
+            updateDebuffs("player")
+        end)
+    end
     hud.targetState = state
     toolbox.onTargetServiceChanged = update
     setupTargetAuraContainer()
@@ -361,4 +333,10 @@ function toolbox.attachHUDTargetState(hud)
     return true
 end
 
-toolbox.Module.Register("unitFrames.targetState", {domain = "combat", title = "目标状态与放大光环", isEnabled = function() return true end})
+toolbox.Module.Register("unitFrames.targetState", {
+    domain = "combat",
+    title = "目标状态与放大光环",
+    isEnabled = function()
+        return DB and DB.GetHUDMode() == "fullBronze" and DB.Get("hud", "showTargetExtras", true) ~= false
+    end,
+})

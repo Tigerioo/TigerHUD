@@ -1,17 +1,10 @@
 -- Player and target casting and channel progress for the standalone HUD.
 local _, toolbox = ...
+local Safe = toolbox.Safe
+local DB = toolbox.DB
 local MEDIA = toolbox.Media.BRONZE_DIR
 
-local function readable(value)
-    if type(issecretvalue) ~= "function" then return true end
-    local ok, secret = pcall(issecretvalue, value)
-    return ok and not secret
-end
-
-local function finite(value)
-    return readable(value) and type(value) == "number" and value == value
-        and value > -math.huge and value < math.huge
-end
+local readable, finite = Safe.readable, Safe.finite
 
 local function castingInfo(fn, unit, isChannel)
     if type(fn) ~= "function" then return nil end
@@ -89,7 +82,6 @@ local function createCastFrame(hud, unit, x, y, width)
     name:SetWidth(width - 36)
     if type(name.SetWordWrap) == "function" then name:SetWordWrap(false) end
     if type(name.SetMaxLines) == "function" then name:SetMaxLines(1) end
-    frame:SetAlpha(0)
     frame.bar, frame.icon, frame.spellName = bar, icon, name
 
     local function update()
@@ -159,7 +151,20 @@ function toolbox.attachHUDCast(hud)
         end
     end
     if not targetFrame then hud.tftTargetCastUnavailable = true end
+    local function clearBars()
+        frame.bar:SetScript("OnUpdate", nil)
+        frame:SetAlpha(0)
+        if targetFrame then
+            targetFrame.bar:SetScript("OnUpdate", nil)
+            targetFrame:SetAlpha(0)
+        end
+    end
+
     events:SetScript("OnEvent", function(_, event, unit)
+        if not castParent:IsVisible() then
+            clearBars()
+            return
+        end
         if event == "PLAYER_ENTERING_WORLD" then
             update()
             if updateTarget then updateTarget() end
@@ -179,16 +184,24 @@ function toolbox.attachHUDCast(hud)
         -- Unit cast data may settle on the next frame after a stop/start.
         if C_Timer and type(C_Timer.After) == "function" then
             if event == "PLAYER_ENTERING_WORLD" then
-                C_Timer.After(0, update)
-                if updateTarget then C_Timer.After(0, updateTarget) end
+                C_Timer.After(0, function() if castParent:IsVisible() then update() end end)
+                if updateTarget then C_Timer.After(0, function() if castParent:IsVisible() then updateTarget() end end) end
             elseif event == "PLAYER_TARGET_CHANGED" or unit == "target" then
-                if updateTarget then C_Timer.After(0, updateTarget) end
+                if updateTarget then C_Timer.After(0, function() if castParent:IsVisible() then updateTarget() end end) end
             else
-                C_Timer.After(0, update)
+                C_Timer.After(0, function() if castParent:IsVisible() then update() end end)
             end
         end
     end)
+    if type(castParent.HookScript) == "function" then
+        castParent:HookScript("OnShow", function()
+            update()
+            if updateTarget then updateTarget() end
+        end)
+        castParent:HookScript("OnHide", clearBars)
+    end
     if type(hud.HookScript) == "function" then hud:HookScript("OnShow", function()
+        if not castParent:IsVisible() then return end
         update()
         if updateTarget then updateTarget() end
     end) end
@@ -199,4 +212,10 @@ function toolbox.attachHUDCast(hud)
     return true
 end
 
-toolbox.Module.Register("castbars", {domain = "combat", title = "玩家与目标施法条", isEnabled = function() return true end})
+toolbox.Module.Register("castbars", {
+    domain = "combat",
+    title = "玩家与目标施法条",
+    isEnabled = function()
+        return DB and DB.GetHUDMode() == "fullBronze" and DB.Get("hud", "showCastbars", true) ~= false
+    end,
+})

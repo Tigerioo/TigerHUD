@@ -136,4 +136,10 @@ ClassPlugins.Register({
     end,
 })
 
-TigerHUD.Module.Register("classPlugins.stance", {domain = "combat", title = "战士姿态徽章", isEnabled = function() return true end})
+TigerHUD.Module.Register("classPlugins.stance", {
+    domain = "combat",
+    title = "战士姿态徽章",
+    isEnabled = function()
+        return Safe.playerClass() == "WARRIOR" and (not DB or DB.Get("hud", "showClassPlugins", true) ~= false)
+    end,
+})

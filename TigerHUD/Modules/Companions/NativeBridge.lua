@@ -100,7 +100,7 @@ local function hookNativeCastOverlay(getState)
     local ok = pcall(hooksecurefunc, overlay, "EndReplacingPlayerBar", function()
         local hud, enabled = getState()
         if not enabled or not hud or not hud:IsShown() or not hud.tftCast then return end
-        if not Bridge.shouldReplace(hud) then return end
+        if not Bridge.shouldReplaceCast(hud) then return end
         local frame = _G.PlayerCastingBarFrame
         if frame ~= nativeCastOwned and frame ~= nativeCastWaiting then return end
         if Safe.inCombat() then nativeCastOwned, nativeCastWaiting = nil, frame; nativeSyncPending = true; return end
@@ -121,6 +121,12 @@ function Bridge.shouldReplace(hud)
     return true
 end
 
+function Bridge.shouldReplaceCast(hud)
+    if not Bridge.shouldReplace(hud) then return false end
+    if DB and DB.Get("hud", "showCastbars", true) == false then return false end
+    return true
+end
+
 function Bridge.update(hud, getState, replace, keepCast)
     -- Hard zero-conflict gate: never touch Blizzard frames unless explicitly opted-in, in fullBronze, and zero 3rd-party UF addons.
     if replace and not Bridge.shouldReplace(hud) then
@@ -134,8 +140,9 @@ function Bridge.update(hud, getState, replace, keepCast)
         return false
     end
     nativeSyncPending = false
-    if replace then hookNativeCastOverlay(getState) end
-    local castOK = updateNativeCast(hud, replace or (keepCast == true and Bridge.shouldReplace(hud)))
+    local wantReplaceCast = (replace or keepCast == true) and Bridge.shouldReplaceCast(hud)
+    if wantReplaceCast then hookNativeCastOverlay(getState) end
+    local castOK = updateNativeCast(hud, wantReplaceCast)
     if not replace then
         local failed = not castOK
         for _, frames in ipairs({nativeOwned, nativeUncertain}) do
