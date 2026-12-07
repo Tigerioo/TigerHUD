@@ -13,6 +13,8 @@ function TigerHUD.mountCompatProfilesPage(parent)
     Widgets.Label(p, 4, 6, "零冲突兼容检测、配置串分享与多方案档案", "GameFontNormalLarge")
 
     local statusMsg = nil
+    local profilePage = 1
+    local PROFILES_PER_PAGE = 5
     local render
 
     -- Top-Left Card: Conflict Guard & Native Bridge
@@ -90,7 +92,6 @@ function TigerHUD.mountCompatProfilesPage(parent)
     Widgets.Label(right, 0, 0, "配置面板外观主题", "GameFontNormal")
     p.themeBtns = {}
     for idx, id in ipairs(Theme.ORDER) do
-        local preset = Theme.PRESETS[id]
         local b = Widgets.Button(right, 96, 22, id == "foreverBronze" and "无限铜金" or (id == "tigerObsidian" and "暗夜曜石" or "经典冷钢"), function()
             DB.Set("theme", nil, id)
             Theme.Set(id)
@@ -105,7 +106,7 @@ function TigerHUD.mountCompatProfilesPage(parent)
     p.activeProfileLabel = Widgets.Label(right, 0, 96, "当前方案：Default", "GameFontHighlightSmall", 300)
 
     p.profileRows = {}
-    for i = 1, 6 do
+    for i = 1, PROFILES_PER_PAGE do
         local row = CreateFrame("Frame", nil, right)
         row:SetSize(302, 26)
         row:SetPoint("TOPLEFT", 0, -(120 + (i - 1) * 30))
@@ -124,6 +125,20 @@ function TigerHUD.mountCompatProfilesPage(parent)
         row:Hide()
         p.profileRows[i] = row
     end
+
+    p.profPrevBtn = Widgets.Button(right, 56, 20, "< 上页", function()
+        if profilePage > 1 then profilePage = profilePage - 1; render() end
+    end)
+    p.profPrevBtn:SetPoint("TOPLEFT", 0, -274)
+    p.profPageLabel = right:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.profPageLabel:SetPoint("LEFT", p.profPrevBtn, "RIGHT", 6, 0)
+    p.profPageLabel:SetWidth(48)
+    p.profPageLabel:SetJustifyH("CENTER")
+    p.profNextBtn = Widgets.Button(right, 56, 20, "下页 >", function()
+        profilePage = profilePage + 1
+        render()
+    end)
+    p.profNextBtn:SetPoint("LEFT", p.profPageLabel, "RIGHT", 6, 0)
 
     Widgets.Label(right, 0, 312, "新建方案名称：", "GameFontHighlightSmall")
     p.newProfileBox = Widgets.EditBox(right, 176, 22)
@@ -179,9 +194,13 @@ function TigerHUD.mountCompatProfilesPage(parent)
         local activeName = DB.GetActiveProfileName()
         p.activeProfileLabel:SetText("当前生效方案：" .. activeName)
         local names = DB.ListProfiles()
-        for i = 1, 6 do
+        local totalProfPages = math.max(1, math.ceil(#names / PROFILES_PER_PAGE))
+        if profilePage > totalProfPages then profilePage = totalProfPages end
+        if profilePage < 1 then profilePage = 1 end
+        local offset = (profilePage - 1) * PROFILES_PER_PAGE
+        for i = 1, PROFILES_PER_PAGE do
             local row = p.profileRows[i]
-            local name = names[i]
+            local name = names[offset + i]
             if name then
                 row.switchBtn.profileName = name
                 row.switchBtn.caption:SetText(name == activeName and ("● " .. name .. "（当前）") or name)
@@ -193,6 +212,10 @@ function TigerHUD.mountCompatProfilesPage(parent)
                 row:Hide()
             end
         end
+        p.profPageLabel:SetText(string.format("%d/%d", profilePage, totalProfPages))
+        p.profPrevBtn:SetShown(totalProfPages > 1)
+        p.profNextBtn:SetShown(totalProfPages > 1)
+        p.profPageLabel:SetShown(totalProfPages > 1)
     end
 
     p.refresh = render

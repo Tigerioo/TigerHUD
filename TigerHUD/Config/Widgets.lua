@@ -1,9 +1,12 @@
 -- Reusable native-styled UI widgets for TigerHUD Config Center.
 local _, TigerHUD = ...
 local Theme = TigerHUD.Theme
+local Events = TigerHUD.Events
 
 local Widgets = {}
 TigerHUD.Widgets = Widgets
+
+local trackedButtons = {}
 
 function Widgets.Label(parent, x, y, text, font, width)
     local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlightSmall")
@@ -26,20 +29,34 @@ function Widgets.Button(parent, width, height, text, onClick)
     local caption = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     caption:SetPoint("CENTER")
     caption:SetText(text or "")
-    b.background, b.caption = bg, caption
+    b.background, b.hover, b.caption, b._active = bg, hover, caption, false
     if type(onClick) == "function" then b:SetScript("OnClick", onClick) end
+    trackedButtons[#trackedButtons + 1] = b
     return b
 end
 
 function Widgets.SetButtonActive(button, active)
     if not button then return end
-    if active then
+    button._active = active == true
+    if button._active then
         button.background:SetColorTexture(unpack(Theme.BTN_ACTIVE))
         button.caption:SetTextColor(unpack(Theme.ACCENT_GOLD))
     else
         button.background:SetColorTexture(unpack(Theme.BTN_BG))
         button.caption:SetTextColor(0.84, 0.82, 0.78)
     end
+end
+
+if Events and type(Events.On) == "function" then
+    Events.On("Widgets", "THEME_CHANGED", function()
+        for i = 1, #trackedButtons do
+            local b = trackedButtons[i]
+            if b then
+                if b.hover then b.hover:SetColorTexture(unpack(Theme.BTN_HOVER)) end
+                Widgets.SetButtonActive(b, b._active)
+            end
+        end
+    end)
 end
 
 function Widgets.CheckBox(parent, x, y, text, onClick)

@@ -8,6 +8,8 @@ local Widgets = TigerHUD.Widgets
 
 local selectedZoneKey = "zone3"
 local selectedZoneSlot = 1
+local spellPage = 1
+local SPELL_ROWS_PER_PAGE = 8
 
 local ZONE_META = {
     {key = "zone1", title = "1区 · 自身增益/触发", row = 1, col = 1},
@@ -111,6 +113,10 @@ function TigerHUD.mountZonesLayoutPage(parent)
         b.border:SetAllPoints(); b.border:SetTexture(Media.Bronze("SlotFrame"))
         b.empty = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         b.empty:SetPoint("CENTER"); b.empty:SetText("+")
+        b.kindBadge = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.kindBadge:SetPoint("BOTTOMRIGHT", -2, 2)
+        b.kindBadge:SetTextColor(1, 0.86, 0.28)
+        b.kindBadge:SetText("")
         b:SetScript("OnReceiveDrag", function()
             if Safe.inCombat() then return end
             local ok, kind, _, _, id = pcall(GetCursorInfo)
@@ -148,10 +154,13 @@ function TigerHUD.mountZonesLayoutPage(parent)
     Widgets.Label(left, 0, 172, "点击下方已学技能填入当前区：", "GameFontHighlightSmall", 220)
     p.searchBox = Widgets.EditBox(left, 146, 20)
     p.searchBox:SetPoint("TOPRIGHT", -2, -168)
-    p.searchBox:SetScript("OnTextChanged", function() render() end)
+    p.searchBox:SetScript("OnTextChanged", function()
+        spellPage = 1
+        render()
+    end)
 
     p.spellRows = {}
-    for row = 1, 9 do
+    for row = 1, SPELL_ROWS_PER_PAGE do
         local rb = CreateFrame("Button", nil, left)
         rb:SetSize(374, 24)
         rb:SetPoint("TOPLEFT", 0, -(196 + (row - 1) * 26))
@@ -174,6 +183,30 @@ function TigerHUD.mountZonesLayoutPage(parent)
         rb:Hide()
         p.spellRows[row] = rb
     end
+
+    p.zone1KindBtn = Widgets.Button(left, 172, 22, "当前槽：常驻(补) ⇄ 触发", function()
+        local btn = p.slotBtns[selectedZoneSlot]
+        if btn and btn.spellID and type(TigerHUD.toggleBuffWatchKind) == "function" then
+            perform(TigerHUD.toggleBuffWatchKind, btn.spellID)
+        end
+    end)
+    p.zone1KindBtn:SetPoint("TOPLEFT", 0, -410)
+    p.zone1KindBtn:Hide()
+
+    p.prevPageBtn = Widgets.Button(left, 56, 22, "< 上页", function()
+        if spellPage > 1 then spellPage = spellPage - 1; render() end
+    end)
+    p.prevPageBtn:SetPoint("TOPRIGHT", -114, -410)
+    p.pageLabel = left:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.pageLabel:SetPoint("TOPRIGHT", -58, -414)
+    p.pageLabel:SetWidth(52)
+    p.pageLabel:SetJustifyH("CENTER")
+    p.pageLabel:SetText("1/1")
+    p.nextPageBtn = Widgets.Button(left, 56, 22, "下页 >", function()
+        spellPage = spellPage + 1
+        render()
+    end)
+    p.nextPageBtn:SetPoint("TOPRIGHT", 0, -410)
 
     -- Right Card: Visual Scale, Lulu/WA Width, Visibility & Interaction
     Widgets.Section(p, 404, 48, 266, 452)
@@ -283,9 +316,16 @@ function TigerHUD.mountZonesLayoutPage(parent)
                 btn.icon:SetTexture(spellTexture(id) or "Interface\\Icons\\INV_Misc_QuestionMark")
                 btn.icon:Show()
                 btn.empty:Hide()
+                if selectedZoneKey == "zone1" and type(TigerHUD.getBuffWatchKind) == "function"
+                    and TigerHUD.getBuffWatchKind(id) == "proc" then
+                    btn.kindBadge:SetText("触")
+                else
+                    btn.kindBadge:SetText("")
+                end
             else
                 btn.icon:Hide()
                 btn.empty:Show()
+                btn.kindBadge:SetText("")
             end
             if i == selectedZoneSlot then
                 btn.border:SetVertexColor(1, 0.85, 0.25, 1)
@@ -294,23 +334,47 @@ function TigerHUD.mountZonesLayoutPage(parent)
             end
         end
 
-        -- Spellbook search rows
+        local selID = list[selectedZoneSlot]
+        if selectedZoneKey == "zone1" and selID and type(TigerHUD.getBuffWatchKind) == "function" then
+            local k = TigerHUD.getBuffWatchKind(selID)
+            p.zone1KindBtn.caption:SetText(k == "proc" and "当前槽：触发弹窗 ⇄ 常驻" or "当前槽：常驻(补) ⇄ 触发")
+            p.zone1KindBtn:Show()
+        else
+            p.zone1KindBtn:Hide()
+        end
+
+        -- Spellbook search rows with pagination
         local query = Safe.text(p.searchBox:GetText()):lower()
         local book = ClassInfo.scanSpellBook(false) or {}
-        local shown = 0
+        local filtered = {}
         for _, entry in ipairs(book) do
-            if shown >= 9 then break end
             if query == "" or entry.name:lower():find(query, 1, true) or tostring(entry.id):find(query, 1, true) then
+                filtered[#filtered + 1] = entry
+            end
+        end
+        local totalPages = math.max(1, math.ceil(#filtered / SPELL_ROWS_PER_PAGE))
+        if spellPage > totalPages then spellPage = totalPages end
+        if spellPage < 1 then spellPage = 1 end
+        local startIdx = (spellPage - 1) * SPELL_ROWS_PER_PAGE
+        local shown = 0
+        for row = 1, SPELL_ROWS_PER_PAGE do
+            local entry = filtered[startIdx + row]
+            local rb = p.spellRows[row]
+            if entry then
                 shown = shown + 1
-                local rb = p.spellRows[shown]
                 rb.spellID = entry.id
                 rb.icon:SetTexture(entry.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
                 rb.nameText:SetText(entry.name)
                 rb.idText:SetText("#" .. tostring(entry.id))
                 rb:Show()
+            else
+                rb:Hide()
             end
         end
-        for i = shown + 1, 9 do p.spellRows[i]:Hide() end
+        p.pageLabel:SetText(string.format("%d/%d", spellPage, totalPages))
+        p.prevPageBtn:SetShown(totalPages > 1)
+        p.nextPageBtn:SetShown(totalPages > 1)
+        p.pageLabel:SetShown(totalPages > 1)
 
         -- Sliders & toggles
         local sc = math.floor((DB.Get("hud", "scale", 1.0) or 1.0) * 100 + 0.5)

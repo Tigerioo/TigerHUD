@@ -223,7 +223,7 @@ function Shell.Toggle(pageKey)
     return Shell.Open(pageKey)
 end
 
-Events.On("Shell", "THEME_CHANGED", updateChrome)
+Events.On("Shell", "THEME_CHANGED", function() updateChrome(); Shell.RefreshActivePage() end)
 Events.On("Shell", "PROFILE_CHANGED", function() updateChrome(); Shell.RefreshActivePage() end)
 Events.On("Shell", "LAYOUT_EDIT_CHANGED", updateChrome)
 Events.On("Shell", "SETTINGS_CHANGED", function(section)

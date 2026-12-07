@@ -142,7 +142,7 @@ function TigerHUD.mountRotationSwingPage(parent)
         p.rotPreCombat:SetChecked(DB.Get("hud", "rotationPreCombat", true) == true)
 
         local st = type(TigerHUD.getRotationState) == "function" and TigerHUD.getRotationState() or {}
-        p.rotSourceLabel:SetText("当前专精：" .. tostring(st.specKey or "探测中") .. "\n数据来源：" .. tostring(st.source or "wowsims/forever"))
+        p.rotSourceLabel:SetText("当前专精：" .. tostring(st.specKey or "探测中") .. "\n数据来源：" .. tostring(st.aplSource or "wowsims/forever"))
         p.rotStatusLabel:SetText(string.format("生效策略：%s（探测敌对姓名板：%d）\n当前推荐：%s",
             st.effectiveMode == "aoe" and "群体 AOE" or "单体 ST",
             st.enemyCount or 0,
