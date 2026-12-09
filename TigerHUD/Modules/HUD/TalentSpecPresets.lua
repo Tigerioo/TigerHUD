@@ -1838,8 +1838,27 @@ function TalentSpecs.ClassifyLegacySpell(classToken, specKey, spellID, legacyInd
     return "zone3"
 end
 
+-- Prune the 8 non-player classes after PLAYER_ENTERING_WORLD to reclaim ~89% static preset RAM!
+local presetsPruned = false
+function TalentSpecs.PruneUnusedClasses()
+    if presetsPruned then return false end
+    local cls = Safe.playerClass()
+    if type(cls) ~= "string" or cls == "" or not TalentSpecs.PRESETS[cls] then return false end
+    presetsPruned = true
+    for k in pairs(TalentSpecs.PRESETS) do
+        if k ~= cls then TalentSpecs.PRESETS[k] = nil end
+    end
+    return true
+end
+
+if TigerHUD.Events and type(TigerHUD.Events.RegisterEvent) == "function" then
+    TigerHUD.Events.RegisterEvent("TalentSpecPresets", "PLAYER_ENTERING_WORLD", function()
+        TalentSpecs.PruneUnusedClasses()
+    end)
+end
+
 TigerHUD.Module.Register("hud.talentPresets", {
     domain = "hud",
-    title = "九职业专精六区预设引擎",
+    title = "全职业专精技能预设",
     isEnabled = function() return true end,
 })

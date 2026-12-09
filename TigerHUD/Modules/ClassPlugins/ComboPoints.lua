@@ -196,9 +196,14 @@ local function attachHUDCombo(hud)
     end
 
     local events = CreateFrame("Frame")
-    for _, event in ipairs({"PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED", "UNIT_POWER_UPDATE",
-        "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UPDATE_SHAPESHIFT_FORM", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED"}) do
+    local canUnit = type(events.RegisterUnitEvent) == "function"
+    for _, event in ipairs({"PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED",
+        "UPDATE_SHAPESHIFT_FORM", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED"}) do
         pcall(events.RegisterEvent, events, event)
+    end
+    for _, uev in ipairs({"UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER"}) do
+        if canUnit then pcall(events.RegisterUnitEvent, events, uev, "player")
+        else pcall(events.RegisterEvent, events, uev) end
     end
     events:SetScript("OnEvent", function(_, event, unit)
         if event:match("^UNIT_") and (not Safe.readable(unit) or unit ~= "player") then return end

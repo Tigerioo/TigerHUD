@@ -67,14 +67,25 @@ function ConflictGuard.IsTigerUIHUDActive()
     return false
 end
 
-function ConflictGuard.Scan()
+local scanCache
+
+function ConflictGuard.InvalidateCache()
+    scanCache = nil
+end
+
+Events.RegisterEvent("ConflictGuard", "ADDON_LOADED", function()
+    scanCache = nil
+end)
+
+function ConflictGuard.Scan(force)
+    if scanCache and not force then return scanCache end
     local uf = collectLoaded(UNIT_FRAME_ADDONS)
     local ab = collectLoaded(ACTION_BAR_ADDONS)
     local friendly = collectLoaded(FRIENDLY_UI_ADDONS)
     local tigerUILoaded = Safe.isAddonLoaded("TigerUI")
     local tigerUIHUDActive = tigerUILoaded and ConflictGuard.IsTigerUIHUDActive() or false
     local hasThirdPartyUF = #uf > 0
-    return {
+    scanCache = {
         unitFrameAddons = uf,
         actionBarAddons = ab,
         friendlyAddons = friendly,
@@ -84,6 +95,7 @@ function ConflictGuard.Scan()
         allowNativeBridge = not hasThirdPartyUF and not tigerUIHUDActive,
         recommendedMode = hasThirdPartyUF and "monitorOnly" or "fullBronze",
     }
+    return scanCache
 end
 
 function ConflictGuard.AllowNativeBridge()
@@ -125,7 +137,7 @@ end
 function ConflictGuard.ImportSlotsFromTigerUI()
     if Safe.inCombat() then return false, "战斗中无法导入 TigerUI 槽位" end
     if not ConflictGuard.CanImportFromTigerUI() then
-        return false, "未检测到当前角色的 TigerUI 六区配置"
+        return false, "未检测到当前角色的 TigerUI 技能栏配置"
     end
     local srcAdb = _G.TigerUIAccountDB
     local srcCdb = _G.TigerUIDB
@@ -207,7 +219,7 @@ function ConflictGuard.ImportSlotsFromTigerUI()
     if type(TigerHUD.reloadBronzeHUDData) == "function" then pcall(TigerHUD.reloadBronzeHUDData) end
     if type(TigerHUD.refreshBuffMonitorLayout) == "function" then pcall(TigerHUD.refreshBuffMonitorLayout) end
     Events.Emit("PROFILE_CHANGED")
-    return true, string.format("已从 TigerUI 只读导入 %d 套专精六区与 %d 个 1区增益（未修改 TigerUI 原数据）。", importedSpecs, importedBuffs)
+    return true, string.format("已从 TigerUI 导入 %d 套专精技能栏及 %d 个自身增益（未修改原数据）。", importedSpecs, importedBuffs)
 end
 
 TigerHUD.Module.Register("core.conflictGuard", {

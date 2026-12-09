@@ -30,6 +30,13 @@ function LayoutEdit.IsEditing()
     return editing
 end
 
+function LayoutEdit.SnapCenterX(dx, threshold)
+    if not Safe.finite(dx) then return dx, false end
+    local snap = threshold or 10
+    if math.abs(dx) <= snap then return 0, true end
+    return dx, false
+end
+
 local function ensureGrid()
     if gridFrame then return gridFrame end
     local ok, f = pcall(function()

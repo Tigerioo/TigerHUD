@@ -22,6 +22,25 @@ local HUD_ACTION_BARS = {
 local hooksInstalled = {}
 local heldKeys = {}
 local dirty = true
+local pageLabelCache = {} -- [pageKey] = { [spellID] = formattedLabel }
+
+local MOD_NAMES = {SHIFT = "s-", CTRL = "c-", ALT = "a-", META = "m-"}
+local SPECIAL_KEYS = {
+    MOUSEWHEELUP = "MWU", MOUSEWHEELDOWN = "MWD", SPACE = "空格", TAB = "Tab",
+    ENTER = "回车", PAGEUP = "Pg↑", PAGEDOWN = "Pg↓", UP = "↑", DOWN = "↓", LEFT = "←", RIGHT = "→",
+}
+
+local function currentPageKey()
+    local barPage = (type(GetActionBarPage) == "function" and Safe.call(GetActionBarPage)) or 1
+    local bonusBar = (type(GetBonusBarOffset) == "function" and Safe.call(GetBonusBarOffset)) or 0
+    local stance = (type(GetShapeshiftForm) == "function" and Safe.call(GetShapeshiftForm)) or 0
+    return tostring(barPage) .. ":" .. tostring(bonusBar) .. ":" .. tostring(stance)
+end
+
+function KeyBindings.invalidateCache()
+    for k in pairs(pageLabelCache) do pageLabelCache[k] = nil end
+    dirty = true
+end
 
 local function resolveActionSlotSpell(action)
     if not Safe.finite(action) or action < 1 or action ~= math.floor(action) then return nil end
@@ -106,16 +125,13 @@ local function keyLabel(key)
     local localized = Safe.call(GetBindingText, key, 1)
     if type(localized) ~= "string" or localized == "" then localized = key end
     local prefix, rest = "", key
-    local names = {SHIFT = "s-", CTRL = "c-", ALT = "a-", META = "m-"}
     while true do
         local modifier, tail = rest:match("^([A-Z]+)%-(.+)$")
-        local short = modifier and names[modifier]
+        local short = modifier and MOD_NAMES[modifier]
         if not short then break end
         prefix, rest = prefix .. short, tail
     end
-    local special = {MOUSEWHEELUP = "MWU", MOUSEWHEELDOWN = "MWD", SPACE = "空格", TAB = "Tab",
-        ENTER = "回车", PAGEUP = "Pg↑", PAGEDOWN = "Pg↓", UP = "↑", DOWN = "↓", LEFT = "←", RIGHT = "→"}
-    local base = special[rest]
+    local base = SPECIAL_KEYS[rest]
     if not base then
         local mouse, pad = rest:match("^BUTTON(%d+)$"), rest:match("^NUMPAD(%d)$")
         if mouse then base = "M" .. mouse elseif pad then base = "N" .. pad
@@ -129,31 +145,52 @@ local function keyLabel(key)
     return (base and (prefix .. base) or localized):gsub("|", "||"):gsub("[\r\n]", " ")
 end
 
-local function recordBinding(spellID, key, wantedByID, wantedByName, foundByID, foundByName)
-    if not spellID or not key then return end
+-- Check if we even want this spell BEFORE paying 2-3x GetBindingKey/GetBindingAction C++ calls!
+local function needsSpellBinding(spellID, wantedByID, wantedByName, foundByID, foundByName)
+    if not spellID then return false, nil end
     if wantedByID[spellID] and not foundByID[spellID] then
-        foundByID[spellID] = key
+        local name = ClassInfo and select(1, ClassInfo.spellInfo(spellID))
+        return true, name
     end
     local name = ClassInfo and select(1, ClassInfo.spellInfo(spellID))
     if type(name) == "string" and name ~= "" and wantedByName[name] and not foundByName[name] then
-        foundByName[name] = key
+        return true, name
+    end
+    return false, nil
+end
+
+local function recordBinding(spellID, spellName, key, wantedByID, wantedByName, foundByID, foundByName, state)
+    if not spellID or not key then return end
+    if wantedByID[spellID] and not foundByID[spellID] then
+        foundByID[spellID] = key
+        state.remainingID = state.remainingID - 1
+    end
+    if type(spellName) == "string" and spellName ~= "" and wantedByName[spellName] and not foundByName[spellName] then
+        foundByName[spellName] = key
+        state.remainingName = state.remainingName - 1
     end
 end
 
 -- Read-only scan of mainstream 3rd-party action bar buttons (ElvUI / Bartender4 / Dominos / NDui)
-local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByName)
+-- Inverted filter + early exit: skips GetBindingKey on unwanted spells and stops once all HUD slots resolve!
+local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByName, state)
+    local foundThirdParty = false
     -- 1. ElvUI: ElvUI_Bar1Button1 .. ElvUI_Bar15Button12
     if Safe.isAddonLoaded("ElvUI") or _G.ElvUI_Bar1Button1 then
+        foundThirdParty = true
         for bar = 1, 15 do
+            if state.remainingID <= 0 and state.remainingName <= 0 then return true end
             if _G["ElvUI_Bar" .. bar .. "Button1"] then
                 for idx = 1, 12 do
+                    if state.remainingID <= 0 and state.remainingName <= 0 then return true end
                     local btnName = "ElvUI_Bar" .. bar .. "Button" .. idx
                     local btn = _G[btnName]
                     if btn then
                         local spell = resolveActionSlotSpell(buttonActionSlot(btn))
-                        if spell then
+                        local want, spName = needsSpellBinding(spell, wantedByID, wantedByName, foundByID, foundByName)
+                        if want then
                             local key = clickBindingKey(btnName, bar == 1 and ("ACTIONBUTTON" .. idx) or nil)
-                            recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+                            recordBinding(spell, spName, key, wantedByID, wantedByName, foundByID, foundByName, state)
                         end
                     end
                 end
@@ -163,14 +200,17 @@ local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByNa
 
     -- 2. Bartender4: BT4Button1 .. BT4Button144
     if Safe.isAddonLoaded("Bartender4") or _G.BT4Button1 then
+        foundThirdParty = true
         for idx = 1, 144 do
+            if state.remainingID <= 0 and state.remainingName <= 0 then return true end
             local btnName = "BT4Button" .. idx
             local btn = _G[btnName]
             if btn then
                 local spell = resolveActionSlotSpell(buttonActionSlot(btn))
-                if spell then
+                local want, spName = needsSpellBinding(spell, wantedByID, wantedByName, foundByID, foundByName)
+                if want then
                     local key = clickBindingKey(btnName, idx <= 12 and ("ACTIONBUTTON" .. idx) or nil)
-                    recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+                    recordBinding(spell, spName, key, wantedByID, wantedByName, foundByID, foundByName, state)
                 end
             end
         end
@@ -178,14 +218,17 @@ local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByNa
 
     -- 3. Dominos: DominosActionButton1 .. DominosActionButton120
     if Safe.isAddonLoaded("Dominos") or _G.DominosActionButton1 then
+        foundThirdParty = true
         for idx = 1, 120 do
+            if state.remainingID <= 0 and state.remainingName <= 0 then return true end
             local btnName = "DominosActionButton" .. idx
             local btn = _G[btnName]
             if btn then
                 local spell = resolveActionSlotSpell(buttonActionSlot(btn))
-                if spell then
+                local want, spName = needsSpellBinding(spell, wantedByID, wantedByName, foundByID, foundByName)
+                if want then
                     local key = clickBindingKey(btnName, idx <= 12 and ("ACTIONBUTTON" .. idx) or nil)
-                    recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+                    recordBinding(spell, spName, key, wantedByID, wantedByName, foundByID, foundByName, state)
                 end
             end
         end
@@ -193,22 +236,27 @@ local function scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByNa
 
     -- 4. NDui: NDui_ActionBar1Button1 .. NDui_ActionBar8Button12
     if Safe.isAddonLoaded("NDui") or _G.NDui_ActionBar1Button1 then
+        foundThirdParty = true
         for bar = 1, 8 do
+            if state.remainingID <= 0 and state.remainingName <= 0 then return true end
             if _G["NDui_ActionBar" .. bar .. "Button1"] then
                 for idx = 1, 12 do
+                    if state.remainingID <= 0 and state.remainingName <= 0 then return true end
                     local btnName = "NDui_ActionBar" .. bar .. "Button" .. idx
                     local btn = _G[btnName]
                     if btn then
                         local spell = resolveActionSlotSpell(buttonActionSlot(btn))
-                        if spell then
+                        local want, spName = needsSpellBinding(spell, wantedByID, wantedByName, foundByID, foundByName)
+                        if want then
                             local key = clickBindingKey(btnName, bar == 1 and ("ACTIONBUTTON" .. idx) or nil)
-                            recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+                            recordBinding(spell, spName, key, wantedByID, wantedByName, foundByID, foundByName, state)
                         end
                     end
                 end
             end
         end
     end
+    return foundThirdParty
 end
 
 function KeyBindings.markDirty()
@@ -226,42 +274,78 @@ function KeyBindings.repaint(hud)
         for _, slot in ipairs(held.slots) do visible[slot] = true end
     end
     for _, slot in ipairs(hud.slots) do
-        if visible[slot] then slot.keyPressed:Show() else slot.keyPressed:Hide() end
+        Safe.setShown(slot.keyPressed, visible[slot] == true)
     end
 end
 
 function KeyBindings.clear(hud)
+    if not next(heldKeys) then return end
     heldKeys = {}
     KeyBindings.repaint(hud)
 end
 
 function KeyBindings.refresh(hud, slots, slotCount, validSlot)
     if not hud or not hud.slots then return end
-    local wantedByID, wantedByName = {}, {}
-    local foundByID, foundByName = {}, {}
-    for i, slot in ipairs(hud.slots) do
-        local id = slot.spellID or (slots and slots[i])
-        if validSlot(id) and id then
-            wantedByID[id] = true
-            local name = ClassInfo and select(1, ClassInfo.spellInfo(id))
-            if type(name) == "string" and name ~= "" then wantedByName[name] = true end
+    local pageKey = currentPageKey()
+    local cached = pageLabelCache[pageKey]
+    if cached then
+        local allCached = true
+        for i, slot in ipairs(hud.slots) do
+            local id = slot.spellID or (slots and slots[i])
+            if validSlot(id) and id and cached[id] == nil then
+                allCached = false
+                break
+            end
+        end
+        if allCached then
+            for i, slot in ipairs(hud.slots) do
+                local id = slot.spellID or (slots and slots[i])
+                local lbl = (validSlot(id) and id) and cached[id] or ""
+                Safe.setText(slot.hotkey, lbl)
+            end
+            dirty = false
+            return
         end
     end
 
-    -- 1. Scan 3rd-party bars first (ElvUI / BT4 / Dominos / NDui)
-    scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByName)
-
-    -- 2. Scan Blizzard native bars (always safe fallback & primary for native users)
-    for row, def in ipairs(HUD_ACTION_BARS) do
-        for index = 1, 12 do
-            local spell = actionSpell(row, index)
-            if spell then
-                local key = bindingKey(def[2] .. index)
-                recordBinding(spell, key, wantedByID, wantedByName, foundByID, foundByName)
+    local wantedByID, wantedByName = {}, {}
+    local foundByID, foundByName = {}, {}
+    local remID, remName = 0, 0
+    for i, slot in ipairs(hud.slots) do
+        local id = slot.spellID or (slots and slots[i])
+        if validSlot(id) and id then
+            if not wantedByID[id] then wantedByID[id] = true; remID = remID + 1 end
+            local name = ClassInfo and select(1, ClassInfo.spellInfo(id))
+            if type(name) == "string" and name ~= "" and not wantedByName[name] then
+                wantedByName[name] = true
+                remName = remName + 1
             end
         end
     end
 
+    if remID > 0 or remName > 0 then
+        local state = {remainingID = remID, remainingName = remName}
+        -- 1. Scan 3rd-party bars first (ElvUI / BT4 / Dominos / NDui)
+        scanThirdPartyBars(wantedByID, wantedByName, foundByID, foundByName, state)
+
+        -- 2. Scan Blizzard native bars ONLY if unresolved HUD spells remain!
+        if state.remainingID > 0 or state.remainingName > 0 then
+            for row, def in ipairs(HUD_ACTION_BARS) do
+                if state.remainingID <= 0 and state.remainingName <= 0 then break end
+                for index = 1, 12 do
+                    if state.remainingID <= 0 and state.remainingName <= 0 then break end
+                    local spell = actionSpell(row, index)
+                    local want, spName = needsSpellBinding(spell, wantedByID, wantedByName, foundByID, foundByName)
+                    if want then
+                        local key = bindingKey(def[2] .. index)
+                        recordBinding(spell, spName, key, wantedByID, wantedByName, foundByID, foundByName, state)
+                    end
+                end
+            end
+        end
+    end
+
+    local newCache = {}
     for i, slot in ipairs(hud.slots) do
         local id = slot.spellID or (slots and slots[i])
         local key
@@ -271,9 +355,14 @@ function KeyBindings.refresh(hud, slots, slotCount, validSlot)
                 local name = select(1, ClassInfo.spellInfo(id))
                 if type(name) == "string" and name ~= "" then key = foundByName[name] end
             end
+            local lbl = keyLabel(key)
+            newCache[id] = lbl
+            Safe.setText(slot.hotkey, lbl)
+        else
+            Safe.setText(slot.hotkey, "")
         end
-        slot.hotkey:SetText(keyLabel(key))
     end
+    pageLabelCache[pageKey] = newCache
     dirty = false
 end
 

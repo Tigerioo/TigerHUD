@@ -238,8 +238,10 @@ local function nativeSlot(tile, id, name, aura, kind)
             candidateFilters = {includeSpellIDs = ids},
             initializeFrame = function(frame)
                 frame:SetAllPoints(host)
+                frame:EnableMouse(true)
                 if type(frame.SetMouseClickEnabled) == "function" then frame:SetMouseClickEnabled(false) end
-                if type(frame.EnableMouseMotion) == "function" then frame:EnableMouseMotion(false) end
+                if type(frame.EnableMouseMotion) == "function" then frame:EnableMouseMotion(true) end
+                if type(frame.SetHideTooltipInCombat) == "function" then frame:SetHideTooltipInCombat(false) end
                 -- Opaque well completely covers Layer 0 desaturated "补" placeholder when active.
                 local bg = frame:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
@@ -351,20 +353,32 @@ local function showTime(tile, aura)
     if not Safe.finite(duration) or duration <= 0 or not Safe.finite(expires) or expires <= 0
         or type(GetTime) ~= "function" then return end
     tile.expirationTime = expires
+    -- Use C++ Cooldown widget when available for zero-Lua-CPU countdown, falling back to 1 Hz text only when needed
+    if tile.cooldown and type(tile.cooldown.SetCooldown) == "function" then
+        pcall(tile.cooldown.SetCooldown, tile.cooldown, expires - duration, duration)
+        tile.cooldown:Show()
+        return
+    end
     local elapsed = 1
+    local lastSec = nil
     local function update(self, delta)
         elapsed = elapsed + delta
-        if elapsed < 0.2 then return end
+        if elapsed < 0.5 then return end
         elapsed = 0
-        local now = Safe.call(GetTime)
-        if not Safe.finite(now) then self.time:SetText(""); return end
+        local now = GetTime()
+        if not Safe.finite(now) then Safe.setText(self.time, ""); return end
         local remaining = self.expirationTime - now
         if remaining > 180 or remaining <= 0 then
-            self.time:SetText("")
+            lastSec = nil
+            Safe.setText(self.time, "")
+            if remaining <= 0 then self:SetScript("OnUpdate", nil) end
         else
             local seconds = math.ceil(remaining)
-            if seconds >= 60 then self.time:SetText(string.format("%d:%02d", math.floor(seconds / 60), seconds % 60))
-            else self.time:SetText(tostring(seconds)) end
+            if seconds ~= lastSec then
+                lastSec = seconds
+                if seconds >= 60 then Safe.setText(self.time, string.format("%d:%02d", math.floor(seconds / 60), seconds % 60))
+                else Safe.setText(self.time, tostring(seconds)) end
+            end
         end
     end
     tile:SetScript("OnUpdate", update)
@@ -428,19 +442,30 @@ local function layoutVisibleTiles(visibleCount, docked)
     end
 end
 
-local function applyBuffTileSkin(tile, flatSkin, showBorder)
+local function applyBuffTileSkin(tile, styleOrFlat, showBorder)
     if not tile then return end
-    tile.flatSkin = flatSkin == true
+    local style = type(styleOrFlat) == "table" and styleOrFlat or nil
+    local flatSkin = style and (style.flat == true) or (styleOrFlat == true)
+    tile.flatSkin = flatSkin
+    tile.buttonStyleID = style and style.id or nil
     local visibleBorder = showBorder ~= false
+    local frameTex = (style and style.frame) or (MEDIA .. "SlotFrame.tga")
     if tile.flatBorder and tile.flatInner then
-        tile.flatBorder:SetShown(tile.flatSkin and visibleBorder)
-        tile.flatInner:SetShown(tile.flatSkin and visibleBorder)
+        tile.flatBorder:SetShown(flatSkin and visibleBorder)
+        tile.flatInner:SetShown(flatSkin and visibleBorder)
     end
-    if tile.border then tile.border:SetShown((not tile.flatSkin) and visibleBorder) end
+    if tile.border then
+        tile.border:SetTexture(frameTex)
+        tile.border:SetShown((not flatSkin) and visibleBorder)
+    end
     if tile.nativeBorder and tile.nativeFlatBorder and tile.nativeFlatInner then
-        tile.nativeBorder:SetShown(not tile.flatSkin)
-        tile.nativeFlatBorder:SetShown(tile.flatSkin)
-        tile.nativeFlatInner:SetShown(tile.flatSkin)
+        tile.nativeBorder:SetTexture(frameTex)
+        if style and style.id ~= "bronze" then
+            tile.nativeBorder:SetVertexColor(1, 1, 1, 1)
+        end
+        tile.nativeBorder:SetShown(not flatSkin)
+        tile.nativeFlatBorder:SetShown(flatSkin)
+        tile.nativeFlatInner:SetShown(flatSkin)
     end
 end
 
@@ -452,16 +477,22 @@ end
 local function refresh()
     if not monitor then return end
     local list = watchData(false)
-    local hudOff = DB and DB.GetHUDMode() == "off"
-    if hudOff and not isDetachedStandalone(list) then
+    local hudMode = DB and DB.GetHUDMode() or "fullBronze"
+    local zone1On = (not DB) or (DB.Get("hud", "zone1Enabled", true) ~= false)
+    if not zone1On or hudMode == "rotationOnly" or (hudMode == "off" and not isDetachedStandalone(list)) then
         monitor:Hide()
         return
     end
     monitor:Show()
-    local isEnabled = not list or list.enabled ~= false
+    local isEnabled = zone1On and (not list or list.enabled ~= false)
     local always = list and list.displayMode ~= "missing"
     local docked = isDockedToBronze(list)
-    local flatSkin = docked and (getDockSpec().flatSkin == true) or false
+    local dockSpec = docked and getDockSpec() or nil
+    local rawStyle = DB and DB.Get("hud", "buttonStyle", "auto") or "auto"
+    local tileStyle = (dockSpec and dockSpec.buttonStyle)
+        or (toolbox.Theme and type(toolbox.Theme.ResolveButtonStyle) == "function"
+            and toolbox.Theme.ResolveButtonStyle(rawStyle, "fullBronze"))
+        or false
     local filterLearned = docked and DB.Get("hud", "zoneAutoFilterLearned", true) == true
     local idx = filterLearned and toolbox.TalentSpecs and toolbox.TalentSpecs.BuildSpellIndex()
     local hasBook = idx and (next(idx.byID) ~= nil or next(idx.byName) ~= nil)
@@ -493,6 +524,7 @@ local function refresh()
                 if shouldShow then
                     visible = visible + 1
                     local tile = monitor.tiles[visible]
+                    tile.spellID = id
                     local native = always and nativeSlot(tile, id, name, aura, kind)
                     if native then
                         if not Safe.inCombat() then
@@ -501,17 +533,19 @@ local function refresh()
                             if kind == "proc" then
                                 -- Transparent Layer 0: completely invisible when proc is inactive!
                                 tile.icon:Hide()
-                                applyBuffTileSkin(tile, flatSkin, false)
+                                tile:EnableMouse(false)
+                                applyBuffTileSkin(tile, tileStyle, false)
                                 tile.status:SetText("")
                                 tile.wantMissingCue = false
                                 tile.missingLabel:SetText("")
                                 syncMissingLabel(tile, true)
                             else
                                 tile.icon:Show()
+                                tile:EnableMouse(true)
                                 tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
                                 tile.icon:SetDesaturated(true)
                                 tile.icon:SetAlpha(0.78)
-                                applyBuffTileSkin(tile, flatSkin, true)
+                                applyBuffTileSkin(tile, tileStyle, true)
                                 setBuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
                                 tile.status:SetText("")
                                 tile.wantMissingCue = true
@@ -529,7 +563,7 @@ local function refresh()
                         if kind == "proc" and state ~= true then
                             -- Proc inactive in fallback mode: keep invisible
                             tile.icon:Hide()
-                            applyBuffTileSkin(tile, flatSkin, false)
+                            applyBuffTileSkin(tile, tileStyle, false)
                             tile.status:SetText("")
                             tile.wantMissingCue = false
                             tile.missingLabel:SetText("")
@@ -538,8 +572,9 @@ local function refresh()
                             visible = visible - 1
                         else
                             tile.icon:Show()
+                            tile:EnableMouse(true)
                             tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                            applyBuffTileSkin(tile, flatSkin, true)
+                            applyBuffTileSkin(tile, tileStyle, true)
                             if state == false then
                                 tile.icon:SetDesaturated(true)
                                 tile.icon:SetAlpha(0.78)
@@ -554,6 +589,8 @@ local function refresh()
                                 tile.icon:SetAlpha(1)
                                 if kind == "proc" then
                                     setBuffTileAccent(tile, 1, 0.86, 0.30, 1)
+                                elseif tile.buttonStyleID and tile.buttonStyleID ~= "bronze" and not tile.flatSkin then
+                                    setBuffTileAccent(tile, 1, 1, 1, 1)
                                 else
                                     setBuffTileAccent(tile, 0.88, 0.78, 0.56, 1)
                                 end
@@ -590,6 +627,7 @@ local function refresh()
         clearTime(tile)
         if tile.nativeHost and not Safe.inCombat() then tile.nativeHost:Hide() end
         tile.wantMissingCue = false
+        tile.spellID = nil
         if tile.missingBg then tile.missingBg:Hide() end
         if tile.missingLabel then tile.missingLabel:SetText(""); tile.missingLabel:Hide() end
         tile:Hide()
@@ -632,7 +670,7 @@ local function ensureMonitor()
     hbg:SetColorTexture(0.14, 0.10, 0.06, 0.82)
     local hlabel = handle:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     hlabel:SetPoint("CENTER")
-    hlabel:SetText("1区 · 增益监控（拖动脱离 HUD）")
+    hlabel:SetText("自身增益栏（拖动可脱离 HUD）")
     handle:SetScript("OnDragStart", function()
         if not Safe.inCombat() and unlocked then frame:StartMoving(); dragging = true end
     end)
@@ -647,6 +685,22 @@ local function ensureMonitor()
         local tile = CreateFrame("Frame", nil, frame)
         tile:SetSize(STANDALONE_SIZE, STANDALONE_SIZE)
         tile:SetPoint("LEFT", frame, "LEFT", (index - 1) * 46, 0)
+        tile:EnableMouse(true)
+        if type(tile.SetMouseClickEnabled) == "function" then tile:SetMouseClickEnabled(false) end
+        tile:SetScript("OnEnter", function(self)
+            if not GameTooltip or not self.spellID or not self.icon:IsShown() then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            if type(GameTooltip.SetSpellByID) == "function" and pcall(GameTooltip.SetSpellByID, GameTooltip, self.spellID) then
+                GameTooltip:Show()
+            else
+                GameTooltip:Hide()
+            end
+        end)
+        tile:SetScript("OnLeave", function(self)
+            if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
+                GameTooltip:Hide()
+            end
+        end)
         local flatBorder = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
         flatBorder:SetAllPoints()
         flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96)
@@ -690,15 +744,6 @@ local function ensureMonitor()
         frame.tiles[index] = tile
     end
     monitor = frame
-    local syncElapsed = 0
-    frame:SetScript("OnUpdate", function(_, dt)
-        syncElapsed = syncElapsed + (dt or 0)
-        if syncElapsed < 0.2 then return end
-        syncElapsed = 0
-        for i = 1, #frame.tiles do
-            if frame.tiles[i]:IsShown() then syncMissingLabel(frame.tiles[i]) end
-        end
-    end)
     applyAnchor()
     refresh()
     return true
@@ -708,6 +753,7 @@ end
 function toolbox.getBuffMonitorEnabled()
     local list, err = watchData(false)
     if not list then return nil, err end
+    if DB and DB.Get("hud", "zone1Enabled", true) == false then return false end
     return list.enabled ~= false
 end
 
@@ -717,6 +763,9 @@ function toolbox.setBuffMonitorEnabled(value)
     local list, err = watchData(true)
     if not list then return false, err end
     list.enabled = value
+    if DB and DB.Get("hud", "zone1Enabled", true) ~= value then
+        DB.Set("hud", "zone1Enabled", value)
+    end
     ensureMonitor()
     refresh()
     Events.Emit("BUFF_MONITOR_CHANGED")
@@ -937,8 +986,12 @@ toolbox.removeShamanBuffWatch    = toolbox.removeBuffWatch
 toolbox.attachShamanBuffMonitor  = toolbox.attachBuffMonitor
 
 LayoutEdit.Register("buffMonitor", {
-    title = "增益监控（1区）",
-    isEnabled = function() return toolbox.getBuffMonitorEnabled() == true end,
+    title = "自身增益栏",
+    isEnabled = function()
+        local mode = DB and DB.GetHUDMode() or "fullBronze"
+        if mode == "rotationOnly" or mode == "off" then return false end
+        return toolbox.getBuffMonitorEnabled() == true
+    end,
     isUnlocked = function() return unlocked end,
     setUnlocked = toolbox.setBuffMonitorUnlocked,
     reset = toolbox.resetBuffMonitorPosition,
@@ -960,18 +1013,24 @@ local function onAuraEvent(event, unit)
     end
     if event == "UNIT_AURA" and (not Safe.readable(unit) or unit ~= "player") then return end
     refresh()
+    if monitor and monitor.tiles then
+        for i = 1, #monitor.tiles do
+            if monitor.tiles[i]:IsShown() then syncMissingLabel(monitor.tiles[i]) end
+        end
+    end
 end
 
-for _, ev in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "UNIT_AURA", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "SPELLS_CHANGED"}) do
+for _, ev in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "SPELLS_CHANGED"}) do
     Events.RegisterEvent("BuffMonitor", ev, onAuraEvent)
 end
+Events.RegisterUnitEvent("BuffMonitor", "UNIT_AURA", "player", onAuraEvent)
 
 Events.On("BuffMonitor", "SETTINGS_CHANGED", function(section)
     if section == "hud" then toolbox.refreshBuffMonitorLayout() end
 end)
 Events.On("BuffMonitor", "PROFILE_CHANGED", toolbox.refreshBuffMonitorLayout)
 
-toolbox.Module.Register("auras.buffMonitor", {domain = "auras", title = "全职业个人增益监控（1区）", isEnabled = function() return toolbox.getBuffMonitorEnabled and toolbox.getBuffMonitorEnabled() == true end})
+toolbox.Module.Register("auras.buffMonitor", {domain = "auras", title = "自身增益监控", isEnabled = function() return toolbox.getBuffMonitorEnabled and toolbox.getBuffMonitorEnabled() == true end})
 
 
 function toolbox.syncBuffMonitorVisuals(scale, alpha)

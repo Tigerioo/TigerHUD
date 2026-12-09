@@ -322,23 +322,37 @@ local function startOffSwing(duration, now)
     syncCooldownVisuals()
 end
 
+local driver = CreateFrame("Frame")
+local swingTickerArmed = false
+local onSwingUpdate
+
+local function stopSwingTicker()
+    if swingTickerArmed then
+        swingTickerArmed = false
+        driver:SetScript("OnUpdate", nil)
+    end
+end
+
+local function armSwingTicker()
+    if not swingTickerArmed and onSwingUpdate and (#widgets > 0 or #barWidgets > 0) then
+        swingTickerArmed = true
+        driver:SetScript("OnUpdate", onSwingUpdate)
+    end
+end
+
 local function resetBarWidgets(hideRoot)
     local monBarAllowed = isEnabled() and (not DB or DB.Get("hud", "monitorShowSwingBar", true) ~= false)
     for _, b in ipairs(barWidgets) do
-        local hostVisible = Safe.safeObject(b.host) and Safe.call(b.host.IsVisible, b.host) == true
+        local hostVisible = b.host and b.host:IsVisible() == true
         if b.mainBar then
-            b.mainBar:SetValue(0)
-            local h = Safe.call(b.root.GetHeight, b.root) or 6
-            b.mainBar:SetHeight(math.max(3, h - 2))
+            Safe.setValue(b.mainBar, 0)
+            local h = (b.root and b.root.GetHeight and b.root:GetHeight()) or 6
+            Safe.setHeight(b.mainBar, math.max(3, h - 2))
         end
-        if b.offBar then b.offBar:SetValue(0); b.offBar:Hide() end
-        if b.spark then b.spark:Hide() end
-        if b.timeText then b.timeText:SetText(""); b.timeText:Hide() end
-        if hideRoot or not hostVisible or not monBarAllowed then
-            if b.root and b.root:IsShown() then b.root:Hide() end
-        elseif b.root and not b.root:IsShown() then
-            b.root:Show()
-        end
+        if b.offBar then Safe.setValue(b.offBar, 0); Safe.setShown(b.offBar, false) end
+        if b.spark then Safe.setShown(b.spark, false) end
+        if b.timeText then Safe.setText(b.timeText, ""); Safe.setShown(b.timeText, false) end
+        Safe.setShown(b.root, not hideRoot and hostVisible and monBarAllowed)
     end
 end
 
@@ -352,13 +366,16 @@ local function clearSwings()
     demoCyclesLeft = 0
     syncCooldownVisuals()
     for _, w in ipairs(widgets) do
-        if w.mainSpark then w.mainSpark:Hide() end
-        if w.offSpark then w.offSpark:Hide() end
-        if w.flash then w.flash:Hide() end
-        if w.timeText then w.timeText:SetText(""); w.timeText:Hide() end
-        if w.root and w.root:IsShown() then w.root:Hide() end
+        if w.mainSpark then Safe.setShown(w.mainSpark, false) end
+        if w.offSpark then Safe.setShown(w.offSpark, false) end
+        if w.flash then Safe.setShown(w.flash, false) end
+        if w.timeText then Safe.setText(w.timeText, ""); Safe.setShown(w.timeText, false) end
+        if w.root then Safe.setShown(w.root, false) end
     end
     resetBarWidgets(false)
+    if not autoAttacking and not autoShooting then
+        stopSwingTicker()
+    end
 end
 
 local function rescaleTimer(state, newSpeed, now)
@@ -375,28 +392,29 @@ end
 local function updateSparkPosition(spark, center, radius, progress)
     if not spark then return end
     local angle = progress * TWO_PI
-    local x = radius * math.sin(angle)
-    local y = radius * math.cos(angle)
-    spark:ClearAllPoints()
-    spark:SetPoint("CENTER", center, "CENTER", x, y)
-    spark:Show()
+    local x = math.floor(radius * math.sin(angle) * 2 + 0.5) * 0.5
+    local y = math.floor(radius * math.cos(angle) * 2 + 0.5) * 0.5
+    if spark._thX ~= x or spark._thY ~= y then
+        spark._thX, spark._thY = x, y
+        spark:ClearAllPoints()
+        spark:SetPoint("CENTER", center, "CENTER", x, y)
+    end
+    Safe.setShown(spark, true)
 end
 
+local swingAntiIdleAt = 0
 local function updateWidgets(now)
     local on = isEnabled()
     if not on then
-        for _, w in ipairs(widgets) do
-            if w.root:IsShown() then w.root:Hide() end
-        end
-        for _, b in ipairs(barWidgets) do
-            if b.root:IsShown() then b.root:Hide() end
-        end
+        for _, w in ipairs(widgets) do Safe.setShown(w.root, false) end
+        for _, b in ipairs(barWidgets) do Safe.setShown(b.root, false) end
+        stopSwingTicker()
         return
     end
 
-    -- Anti-idle guard: outside explicit demo mode, NEVER keep spinning when out of combat,
-    -- targeting a dead/friendly/missing unit, or after auto-attack turned off.
-    if demoCyclesLeft == 0 then
+    -- Anti-idle guard checked at 4 Hz instead of 60 Hz (cuts UnitExists/UnitCanAttack/IsCurrentSpell by 15x!)
+    if demoCyclesLeft == 0 and (now - swingAntiIdleAt >= 0.25 or now < swingAntiIdleAt) then
+        swingAntiIdleAt = now
         if mainState.active then
             if mainState.kind == "melee" then
                 if not isPlayerInCombat() or not hasAttackableTarget() or not isAutoAttackReallyOn() then
@@ -410,7 +428,6 @@ local function updateWidgets(now)
                 end
             end
         elseif autoAttacking and isActivelyAttackingMelee() and not slamCasting then
-            -- Player was armed (e.g., right-clicked a distant mob) and just closed into melee combat.
             local mainSpeed, offSpeed = getMeleeSpeeds()
             if mainSpeed then startMainSwing(mainSpeed, "melee", now, false) end
             if offSpeed and showOffHandEnabled() then startOffSwing(offSpeed, now) end
@@ -450,16 +467,24 @@ local function updateWidgets(now)
 
     local showOH = showOffHandEnabled()
     local showTime = showTimeEnabled()
+    local timePos = getTimePosition()
     local anyActive = mainState.active or (showOH and offState.active)
 
+    if not anyActive and not autoAttacking and not autoShooting and demoCyclesLeft == 0 then
+        for _, w in ipairs(widgets) do Safe.setShown(w.root, false) end
+        resetBarWidgets(false)
+        stopSwingTicker()
+        return
+    end
+
     for _, w in ipairs(widgets) do
-        local hostVisible = Safe.safeObject(w.host) and Safe.call(w.host.IsVisible, w.host) == true
+        local hostVisible = w.host and w.host:IsVisible() == true
         if not hostVisible or not anyActive then
-            if w.root:IsShown() then w.root:Hide() end
+            Safe.setShown(w.root, false)
         else
-            if not w.root:IsShown() then w.root:Show() end
+            Safe.setShown(w.root, true)
             if w.track then
-                w.track:SetAlpha(mainState.active and 0.65 or 0.25)
+                Safe.setAlpha(w.track, mainState.active and 0.65 or 0.25)
             end
 
             -- Main-Hand / Ranged spark & impact flash
@@ -469,40 +494,46 @@ local function updateWidgets(now)
                 if w.flash then
                     local flashLeft = mainState.flashUntil - now
                     if flashLeft > 0 then
-                        w.flash:SetAlpha((flashLeft / 0.18) * 0.65)
-                        w.flash:Show()
+                        Safe.setAlpha(w.flash, (flashLeft / 0.18) * 0.65)
+                        Safe.setShown(w.flash, true)
                     else
-                        w.flash:Hide()
+                        Safe.setShown(w.flash, false)
                     end
                 end
                 if w.timeText then
-                    local pos = getTimePosition()
-                    local ccShown = w.hud and w.hud.ccBadge and Safe.call(w.hud.ccBadge.IsShown, w.hud.ccBadge) == true
-                    local classicBottomBlocked = w.allowInnerBottom == false and pos == "bottom"
-                    if showTime and not (ccShown and pos == "bottom") and not classicBottomBlocked then
+                    local ccShown = w.hud and w.hud.ccBadge and w.hud.ccBadge:IsShown() == true
+                    local classicBottomBlocked = w.allowInnerBottom == false and timePos == "bottom"
+                    if showTime and not (ccShown and timePos == "bottom") and not classicBottomBlocked then
                         local rem = math.max(0, (mainState.start + mainState.duration) - now)
                         local ohRem
+                        local ohBucket = -1
                         if showOH and offState.active and offState.duration > 0 then
                             ohRem = math.max(0, (offState.start + offState.duration) - now)
+                            ohBucket = math.floor(ohRem * 10 + 0.5)
                         end
-                        w.timeText:SetText(formatSwingTime(rem, mainState.duration, ohRem))
-                        w.timeText:Show()
-                        if rem <= 0.35 then
-                            w.timeText:SetTextColor(1, 0.98, 0.85, 1)
-                        elseif mainState.kind == "ranged" then
-                            w.timeText:SetTextColor(0.55, 0.94, 1.0, 0.98)
-                        else
-                            w.timeText:SetTextColor(1, 0.88, 0.56, 0.96)
+                        local remBucket = math.floor(rem * 10 + 0.5)
+                        if w._lastRemBucket ~= remBucket or w._lastOhBucket ~= ohBucket or w._lastDur ~= mainState.duration then
+                            w._lastRemBucket, w._lastOhBucket, w._lastDur = remBucket, ohBucket, mainState.duration
+                            Safe.setText(w.timeText, formatSwingTime(rem, mainState.duration, ohRem))
+                        end
+                        Safe.setShown(w.timeText, true)
+                        local cKey = rem <= 0.35 and 1 or (mainState.kind == "ranged" and 2 or 3)
+                        if w._lastColorKey ~= cKey then
+                            w._lastColorKey = cKey
+                            if cKey == 1 then w.timeText:SetTextColor(1, 0.98, 0.85, 1)
+                            elseif cKey == 2 then w.timeText:SetTextColor(0.55, 0.94, 1.0, 0.98)
+                            else w.timeText:SetTextColor(1, 0.88, 0.56, 0.96) end
                         end
                     else
-                        w.timeText:SetText("")
-                        w.timeText:Hide()
+                        w._lastRemBucket = nil
+                        Safe.setText(w.timeText, "")
+                        Safe.setShown(w.timeText, false)
                     end
                 end
             else
-                if w.mainSpark then w.mainSpark:Hide() end
-                if w.flash then w.flash:Hide() end
-                if w.timeText then w.timeText:SetText(""); w.timeText:Hide() end
+                if w.mainSpark then Safe.setShown(w.mainSpark, false) end
+                if w.flash then Safe.setShown(w.flash, false) end
+                if w.timeText then w._lastRemBucket = nil; Safe.setText(w.timeText, ""); Safe.setShown(w.timeText, false) end
             end
 
             -- Off-Hand concentric inner spark
@@ -510,7 +541,7 @@ local function updateWidgets(now)
                 local ohProgress = math.max(0, math.min(1, (now - offState.start) / offState.duration))
                 updateSparkPosition(w.offSpark, w.root, w.innerRadius, ohProgress)
             elseif w.offSpark then
-                w.offSpark:Hide()
+                Safe.setShown(w.offSpark, false)
             end
         end
     end
@@ -518,45 +549,58 @@ local function updateWidgets(now)
     -- Linear compact swing bars (Monitor-Only Lulu/WA HUD mode)
     local monBarAllowed = not DB or DB.Get("hud", "monitorShowSwingBar", true) ~= false
     for _, b in ipairs(barWidgets) do
-        local hostVisible = Safe.safeObject(b.host) and Safe.call(b.host.IsVisible, b.host) == true
-        if not hostVisible or not monBarAllowed or not isEnabled() then
-            if b.root:IsShown() then b.root:Hide() end
+        local hostVisible = b.host and b.host:IsVisible() == true
+        if not hostVisible or not monBarAllowed or not on then
+            Safe.setShown(b.root, false)
         else
-            if not b.root:IsShown() then b.root:Show() end
-            local w = Safe.call(b.root.GetWidth, b.root) or 376
+            Safe.setShown(b.root, true)
+            local w = (b.root.GetWidth and b.root:GetWidth()) or 376
             if mainState.active and mainState.duration > 0 then
                 local progress = math.max(0, math.min(1, (now - mainState.start) / mainState.duration))
-                b.mainBar:SetValue(progress)
+                Safe.setValue(b.mainBar, progress)
                 local col = (mainState.kind == "ranged") and COLOR_RANGED or COLOR_MELEE
-                b.mainBar:SetStatusBarColor(col[1], col[2], col[3], 0.96)
-                b.mainBar:Show()
+                Safe.setStatusBarColor(b.mainBar, col[1], col[2], col[3], 0.96)
+                Safe.setShown(b.mainBar, true)
                 if b.spark then
-                    b.spark:ClearAllPoints()
-                    b.spark:SetPoint("CENTER", b.mainBar, "LEFT", math.max(2, math.min(w - 2, w * progress)), 0)
-                    b.spark:Show()
+                    local sx = math.floor(math.max(2, math.min(w - 2, w * progress)) + 0.5)
+                    if b._lastSparkX ~= sx then
+                        b._lastSparkX = sx
+                        b.spark:ClearAllPoints()
+                        b.spark:SetPoint("CENTER", b.mainBar, "LEFT", sx, 0)
+                    end
+                    Safe.setShown(b.spark, true)
                 end
                 if b.timeText then
                     if showTime then
                         local rem = math.max(0, (mainState.start + mainState.duration) - now)
-                        b.timeText:SetText(string.format("%.1fs", rem))
-                        b.timeText:Show()
+                        local remBucket = math.floor(rem * 10 + 0.5)
+                        if b._lastRemBucket ~= remBucket then
+                            b._lastRemBucket = remBucket
+                            if type(b.timeText.SetFormattedText) == "function" then
+                                b.timeText:SetFormattedText("%.1fs", rem)
+                            else
+                                Safe.setText(b.timeText, string.format("%.1fs", rem))
+                            end
+                        end
+                        Safe.setShown(b.timeText, true)
                     else
-                        b.timeText:SetText(""); b.timeText:Hide()
+                        b._lastRemBucket = nil
+                        Safe.setText(b.timeText, ""); Safe.setShown(b.timeText, false)
                     end
                 end
             else
-                b.mainBar:SetValue(0)
-                if b.spark then b.spark:Hide() end
-                if b.timeText then b.timeText:SetText(""); b.timeText:Hide() end
+                Safe.setValue(b.mainBar, 0)
+                if b.spark then Safe.setShown(b.spark, false) end
+                if b.timeText then b._lastRemBucket = nil; Safe.setText(b.timeText, ""); Safe.setShown(b.timeText, false) end
             end
 
             local ohVisible = showOH and offState.active and offState.duration > 0
-            local h = Safe.call(b.root.GetHeight, b.root) or 6
-            b.mainBar:SetHeight(ohVisible and math.max(3, h - 3) or math.max(3, h - 2))
+            local h = (b.root.GetHeight and b.root:GetHeight()) or 6
+            Safe.setHeight(b.mainBar, ohVisible and math.max(3, h - 3) or math.max(3, h - 2))
             if ohVisible then
                 local ohProg = math.max(0, math.min(1, (now - offState.start) / offState.duration))
-                b.offBar:SetValue(ohProg)
-                b.offBar:Show()
+                Safe.setValue(b.offBar, ohProg)
+                Safe.setShown(b.offBar, true)
             else
                 b.offBar:SetValue(0)
                 b.offBar:Hide()
@@ -782,7 +826,6 @@ end
 
 -- === Event Handling (100% Interface 16001 Safe — ZERO BlizzardOnly CLEU Events) ===
 
-local driver = CreateFrame("Frame")
 for _, ev in ipairs({
     "PLAYER_ENTER_COMBAT",
     "PLAYER_LEAVE_COMBAT",
@@ -928,20 +971,36 @@ driver:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             clearSwings()
         end
     end
+    if mainState.active or offState.active or autoAttacking or autoShooting or demoCyclesLeft > 0 then
+        armSwingTicker()
+    end
 end)
 
-driver:SetScript("OnUpdate", function()
-    if #widgets == 0 and #barWidgets == 0 then return end
-    if not mainState.active and not offState.active and not autoAttacking and not autoShooting then
-        for _, w in ipairs(widgets) do
-            if w.root:IsShown() then w.root:Hide() end
-        end
-        resetBarWidgets(false)
+local swingFrameAcc = 0
+onSwingUpdate = function(_, dt)
+    if #widgets == 0 and #barWidgets == 0 then
+        stopSwingTicker()
         return
     end
-    local now = type(GetTime) == "function" and Safe.call(GetTime) or 0
+    if not mainState.active and not offState.active and not autoAttacking and not autoShooting and demoCyclesLeft == 0 then
+        for _, w in ipairs(widgets) do Safe.setShown(w.root, false) end
+        resetBarWidgets(false)
+        stopSwingTicker()
+        return
+    end
+    swingFrameAcc = swingFrameAcc + (dt or 0.033)
+    if swingFrameAcc < 0.030 then return end -- ~30 Hz butter-smooth spark motion, 50% fewer layout calls!
+    swingFrameAcc = 0
+    local now = type(GetTime) == "function" and GetTime() or 0
     if Safe.finite(now) then updateWidgets(now) end
-end)
+end
+
+local origTestSwing = TigerHUD.testSwingTimer
+TigerHUD.testSwingTimer = function(...)
+    local res = origTestSwing(...)
+    armSwingTicker()
+    return res
+end
 
 Events.On("SwingTimerRing", "SETTINGS_CHANGED", function(section)
     if section == "hud" then TigerHUD.refreshSwingTimerSettings() end

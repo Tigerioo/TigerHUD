@@ -128,12 +128,22 @@ function toolbox.attachHUDCast(hud)
     local frame, update = createCastFrame(castParent, "player", 15, 163, 286)
     local events = CreateFrame("Frame")
     local registered = {}
-    for _, event in ipairs({"PLAYER_ENTERING_WORLD", "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_DELAYED",
+    local canUnitEvent = type(events.RegisterUnitEvent) == "function"
+    do
+        local ok, result = pcall(events.RegisterEvent, events, "PLAYER_ENTERING_WORLD")
+        registered.PLAYER_ENTERING_WORLD = ok and readable(result) and result ~= false
+    end
+    for _, event in ipairs({"UNIT_SPELLCAST_START", "UNIT_SPELLCAST_DELAYED",
         "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_FAILED_QUIET",
         "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE",
         "UNIT_SPELLCAST_CHANNEL_STOP", "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_EMPOWER_UPDATE",
         "UNIT_SPELLCAST_EMPOWER_STOP"}) do
-        local ok, result = pcall(events.RegisterEvent, events, event)
+        local ok, result
+        if canUnitEvent then
+            ok, result = pcall(events.RegisterUnitEvent, events, event, "player", "target")
+        else
+            ok, result = pcall(events.RegisterEvent, events, event)
+        end
         registered[event] = ok and readable(result) and result ~= false
     end
     if not registered.UNIT_SPELLCAST_START or not registered.UNIT_SPELLCAST_STOP
@@ -160,6 +170,13 @@ function toolbox.attachHUDCast(hud)
         end
     end
 
+    local function settlePlayer()
+        if castParent:IsVisible() then update() end
+    end
+    local function settleTarget()
+        if updateTarget and castParent:IsVisible() then updateTarget() end
+    end
+
     events:SetScript("OnEvent", function(_, event, unit)
         if not castParent:IsVisible() then
             clearBars()
@@ -184,12 +201,12 @@ function toolbox.attachHUDCast(hud)
         -- Unit cast data may settle on the next frame after a stop/start.
         if C_Timer and type(C_Timer.After) == "function" then
             if event == "PLAYER_ENTERING_WORLD" then
-                C_Timer.After(0, function() if castParent:IsVisible() then update() end end)
-                if updateTarget then C_Timer.After(0, function() if castParent:IsVisible() then updateTarget() end end) end
+                C_Timer.After(0, settlePlayer)
+                if updateTarget then C_Timer.After(0, settleTarget) end
             elseif event == "PLAYER_TARGET_CHANGED" or unit == "target" then
-                if updateTarget then C_Timer.After(0, function() if castParent:IsVisible() then updateTarget() end end) end
+                if updateTarget then C_Timer.After(0, settleTarget) end
             else
-                C_Timer.After(0, function() if castParent:IsVisible() then update() end end)
+                C_Timer.After(0, settlePlayer)
             end
         end
     end)

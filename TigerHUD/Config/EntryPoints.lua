@@ -52,9 +52,9 @@ do
                 f:SetScript("OnEnter", function(self)
                     if GameTooltip then
                         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-                        GameTooltip:SetText("TigerHUD · 零冲突战斗 HUD")
-                        GameTooltip:AddLine("左键：打开 / 关闭配置中心 (/thud)", 0.9, 0.85, 0.72)
-                        GameTooltip:AddLine("右键：进入 / 退出布局移动 (/thud layout)", 0.9, 0.85, 0.72)
+                        GameTooltip:SetText("TigerHUD")
+                        GameTooltip:AddLine("左键：打开配置", 0.9, 0.86, 0.76)
+                        GameTooltip:AddLine("右键：移动位置", 0.9, 0.86, 0.76)
                         GameTooltip:Show()
                     end
                 end)
@@ -88,17 +88,17 @@ do
         local ok = pcall(function()
             local panel = CreateFrame("Frame", "TigerHUDBlizzOptionsPanel")
             panel.name = "TigerHUD"
-            Widgets.Label(panel, 20, 20, "TigerHUD · 零冲突双形态六区战斗 HUD", "GameFontNormalLarge")
-            Widgets.Label(panel, 20, 48, "支持「完整铜金血球」与「露露/WA 极简纯监控」双形态，内置 27 专精官方 WoWSims 1.60.1 战斗循环高亮。", "GameFontHighlight", 540)
-            Widgets.Label(panel, 20, 82, "常用命令：/thud（主面板） | /thud mini（极简模式） | /thud full（完整血球） | /thud layout（移动） | /thud rot debug（循环诊断）", "GameFontHighlightSmall", 540)
-            local openBtn = Widgets.Button(panel, 180, 28, "打开 TigerHUD 配置中心", function()
-                Shell.Open("zones")
-            end)
-            openBtn:SetPoint("TOPLEFT", 20, -118)
-            local layoutBtn = Widgets.Button(panel, 150, 28, "进入 / 退出位置编辑", function()
+            Widgets.Label(panel, 20, 20, "TigerHUD", "GameFontNormalLarge")
+            Widgets.Label(panel, 20, 48, "双形态战斗 HUD 插件。", "GameFontHighlight", 520)
+            Widgets.Label(panel, 20, 74, "快捷命令：/thud  |  /thud full  |  /thud mini  |  /thud badge  |  /thud layout", "GameFontDisableSmall", 520)
+            local openBtn = Widgets.Button(panel, 136, 28, "打开配置面板", function()
+                Shell.Open("mode")
+            end, "primary")
+            openBtn:SetPoint("TOPLEFT", 20, -108)
+            local layoutBtn = Widgets.Button(panel, 116, 28, "移动位置", function()
                 LayoutEdit.Toggle()
             end)
-            layoutBtn:SetPoint("LEFT", openBtn, "RIGHT", 12, 0)
+            layoutBtn:SetPoint("LEFT", openBtn, "RIGHT", 10, 0)
             local category = Settings.RegisterCanvasLayoutCategory(panel, "TigerHUD")
             Settings.RegisterAddOnCategory(category)
             registered = true
@@ -125,10 +125,13 @@ SlashCmdList.TIGERHUD = function(input)
         if ok == false and reason then Safe.print(reason) end
     elseif cmd == "full" or cmd == "bronze" then
         local ok, reason = DB.SetHUDMode("fullBronze")
-        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「完整铜金血球」形态。") end
+        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「完整界面」模式。") end
     elseif cmd == "mini" or cmd == "monitor" or cmd == "wa" or cmd == "lulu" then
         local ok, reason = DB.SetHUDMode("monitorOnly")
-        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「极简纯监控（露露/WA风格）」形态。") end
+        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「极简监控」形态。") end
+    elseif cmd == "badge" or cmd == "rotonly" then
+        local ok, reason = DB.SetHUDMode("rotationOnly")
+        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「仅技能提示」形态。") end
     elseif cmd == "off" then
         local ok, reason = DB.SetHUDMode("off")
         if ok == false and reason then Safe.print(reason) else Safe.print("已隐藏 TigerHUD。") end
@@ -161,6 +164,6 @@ SlashCmdList.TIGERHUD = function(input)
         local ok, reason = LayoutEdit.ResetAll()
         if ok == false and reason then Safe.print(reason) else Safe.print("已复位 TigerHUD 位置。") end
     else
-        Safe.print("命令：/thud（配置）| /thud mini（极简WA风）| /thud full（完整血球）| /thud layout（拖拽）| /thud rot [auto|st|aoe|debug] | /thud swing test | /thud import | /thud diag")
+        Safe.print("命令：/thud（配置）| /thud full（完整界面）| /thud mini（极简监控）| /thud badge（仅技能提示）| /thud layout（拖拽）| /thud rot [auto|st|aoe|debug] | /thud swing test | /thud diag")
     end
 end

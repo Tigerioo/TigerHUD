@@ -210,6 +210,7 @@ local function makeEnv(opts)
         function f:SetObeyStepOnDrag() end
         function f:SetThumbTexture() end
         function f:SetAutoFocus() end
+        function f:SetTextInsets() end
         function f:ClearFocus() end
         function f:SetFocus() end
         function f:HighlightText() end
@@ -888,17 +889,29 @@ do
     check(type(stIntent.aplSource) == "string" and stIntent.aplSource:find("wowsims/forever", 1, true) ~= nil, "getRotationState exposes aplSource with WoWSims provenance")
     c.setCombat(false)
     c.fire("PLAYER_REGEN_ENABLED")
-    -- D10. Tab 2 RotationSwingPage displays WoWSims aplSource (not 'auto') + Tab 1 spellbook pagination (>8 spells)
+    -- D10. Verify all 5 focused single-module pages mount cleanly (zones / appearance / rot / widgets / compat)
     c.addon.Shell.Open("rot")
     local rotPage = c.env.TigerHUDMainFrame.viewport._children[1]
-    check(rotPage and rotPage.rotSourceLabel and rotPage.rotSourceLabel:GetText():find("wowsims/forever", 1, true) ~= nil,
-        "Tab 2 displays WoWSims aplSource provenance instead of 'auto'")
+    check(rotPage and rotPage.statSpecVal and rotPage.statSpecVal:GetText():find("狂暴", 1, true) ~= nil,
+        "Rot page displays clean localized spec label in status summary box")
+    c.addon.Shell.Open("widgets")
+    local widgetsPage = c.env.TigerHUDMainFrame.viewport._children[2]
+    check(widgetsPage and widgetsPage.swingEnabled and widgetsPage.totemStyleSeg == nil,
+        "Widgets page mounts swing/CC/class widgets and hides Shaman-only totem setting for Warrior")
+    c.addon.Shell.Open("appearance")
+    local appearancePage = c.env.TigerHUDMainFrame.viewport._children[3]
+    check(appearancePage and appearancePage.scaleRow and appearancePage.themeSeg ~= nil,
+        "Appearance page mounts scale, width, visibility, theme & display toggles cleanly")
     c.addon.Shell.Open("zones")
-    local zonesPage = c.env.TigerHUDMainFrame.viewport._children[2]
+    local zonesPage = c.env.TigerHUDMainFrame.viewport._children[4]
     check(zonesPage and zonesPage.pageLabel and zonesPage.pageLabel:GetText() == "1/2",
-        "Tab 1 paginates 16 learned spells cleanly across 2 pages (8 per page)")
+        "Zones page paginates 16 learned spells cleanly across 2 pages (12 per page)")
     zonesPage.nextPageBtn:Click()
-    check(zonesPage.pageLabel:GetText() == "2/2", "Tab 1 next-page button advances to page 2/2")
+    check(zonesPage.pageLabel:GetText() == "2/2", "Zones page next-page button advances to page 2/2")
+    c.addon.Shell.Open("compat")
+    local compatPage = c.env.TigerHUDMainFrame.viewport._children[5]
+    check(compatPage and compatPage.importTigerBtn and not compatPage.importTigerBtn:IsShown(),
+        "Profiles page hides TigerUI migration block when TigerUI data is absent")
 
     -- D11. Scale-invariant drag persistence (scaled HUD at 1.25 stays pinned to screen center)
     c.addon.DB.Set("hud", "scale", 1.25)
@@ -1043,6 +1056,725 @@ do
         if slot.spellID == 1752 and slot.hotkey:GetText() == "s-`" then foundBacktick = true end
     end
     check(foundBacktick, "KeyBindings v2 supports ElvUI Bar2 :Keybind action and formats 'SHIFT-`' as 's-`'")
+
+    -- E5. Movable standalone recommended-spell badge (default above center orb + LayoutEdit drag/scale/combat/reset)
+    local bw = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[23881]=true, [1680]=true, [6673]=true},
+        spellNames = {[23881]="嗜血", [1680]="旋风斩", [6673]="战斗怒吼"},
+        targetExists = false, targetEnemy = false,
+    })
+    bw.fire("PLAYER_LOGIN")
+    bw.fire("PLAYER_ENTERING_WORLD")
+    bw.addon.DB.Set("hud", "rotationShowBadge", true)
+    local hudW = bw.env.TigerHUDFrame
+    local badgeW = hudW.rotationControls.badge
+    check(badgeW ~= nil, "Standalone rotation badge frame exists on HUD")
+    check(not badgeW:IsShown(), "Badge stays hidden OOC with no target when locked")
+    check(not badgeW:IsMouseEnabled(), "Badge is click-through (mouse disabled) when locked")
+    check(badgeW.label._points[1] and badgeW.label._points[1].p == "BOTTOM" and badgeW.label._points[1].rp == "TOP",
+        "Badge spell label sits above badge so it never overlaps center orb")
+
+    -- Enter LayoutEdit mode OOC with no target -> badge preview force-shown above orb (Warrior clears stance crest at +26)
+    bw.addon.LayoutEdit.SetEditing(true)
+    check(badgeW:IsShown(), "LayoutEdit shows standalone badge preview OOC with no target")
+    check(badgeW:IsMouseEnabled(), "LayoutEdit enables mouse for dragging badge")
+    check(badgeW.dragOverlay and badgeW.dragOverlay:IsShown(), "LayoutEdit shows drag overlay cue on badge")
+    local ptW = badgeW._points[1]
+    check(ptW and ptW.p == "BOTTOM" and ptW.rel == hudW.primary and ptW.rp == "TOP" and ptW.y == 26,
+        "Warrior fullBronze default badge sits above center orb clearing stance crest (y=26, got " .. tostring(ptW and ptW.y) .. ")")
+
+    -- Top swing countdown text pushes default badge higher if needed
+    bw.addon.DB.Set("hud", "swingTimePos", "top")
+    bw.addon.DB.Set("hud", "swingTimeSize", 18)
+    ptW = badgeW._points[1]
+    check(ptW and ptW.rel == hudW.primary and ptW.y == 28,
+        "Badge clears top-anchored 18px swing countdown above orb (y=28, got " .. tostring(ptW and ptW.y) .. ")")
+    bw.addon.DB.Set("hud", "swingTimePos", "bottom")
+
+    -- MonitorOnly mode places default badge centered above HUD & lifts HUD drag handle clear of it
+    bw.addon.DB.SetHUDMode("monitorOnly")
+    local ptMon = badgeW._points[1]
+    check(ptMon and ptMon.p == "BOTTOM" and ptMon.rel == hudW and ptMon.rp == "TOP" and ptMon.y == 54,
+        "monitorOnly default badge sits centered above HUD (y=54, got " .. tostring(ptMon and ptMon.y) .. ")")
+    local ptHandle = hudW.handle._points[1]
+    check(ptHandle and ptHandle.y == 116, "monitorOnly HUD handle clears standalone badge during LayoutEdit (y=116)")
+    bw.addon.DB.SetHUDMode("fullBronze")
+
+    -- Drag badge at HUD scale 1.2 -> saves scale-invariant offset & preserves screen position across scale change
+    bw.addon.DB.Set("hud", "scale", 1.2)
+    badgeW.GetCenter = function() return 900, 450 end
+    if badgeW._scripts.OnDragStart then badgeW._scripts.OnDragStart(badgeW) end
+    if badgeW._scripts.OnDragStop then badgeW._scripts.OnDragStop(badgeW) end
+    local savedX = bw.addon.DB.Get("hud", "rotationBadgeX")
+    local savedY = bw.addon.DB.Get("hud", "rotationBadgeY")
+    check(math.abs((savedX or 0) - 120) < 0.01 and math.abs((savedY or 0) - 200) < 0.01,
+        "Badge drag saves scale-invariant UIParent offset (expected 120,200 got " .. tostring(savedX) .. "," .. tostring(savedY) .. ")")
+    local ptDragged = badgeW._points[1]
+    check(ptDragged and ptDragged.p == "CENTER" and ptDragged.rel == bw.env.UIParent
+        and math.abs(ptDragged.x - 100) < 0.01 and math.abs(ptDragged.y - (200 / 1.2)) < 0.01,
+        "Dragged badge anchors to UIParent scaled by HUD scale 1.2")
+
+    -- Scale change to 0.8 keeps badge at exact same screen position
+    bw.addon.DB.Set("hud", "scale", 0.8)
+    local ptRescaled = badgeW._points[1]
+    check(ptRescaled and ptRescaled.rel == bw.env.UIParent
+        and math.abs(ptRescaled.x - 150) < 0.01 and math.abs(ptRescaled.y - 250) < 0.01,
+        "HUD scale change preserves dragged badge screen coordinates (150,250)")
+
+    -- Config page shows conditional Reset button when custom badge position is saved
+    bw.addon.Shell.Open("rot")
+    local rotPage = bw.env.TigerHUDMainFrame.viewport._children[1]
+    check(rotPage and rotPage.rotBadgeResetBtn and rotPage.rotBadgeResetBtn:IsShown(),
+        "Rotation config page shows Reset Position button when badge has custom coordinates")
+
+    -- Entering combat immediately locks badge & disables mouse
+    bw.setCombat(true)
+    bw.fire("PLAYER_REGEN_DISABLED")
+    check(not badgeW:IsMouseEnabled(), "Entering combat immediately disables badge mouse (click-through)")
+    check(not badgeW.dragOverlay:IsShown(), "Entering combat immediately hides badge drag overlay")
+    bw.setCombat(false)
+    bw.fire("PLAYER_REGEN_ENABLED")
+
+    -- LayoutEdit.ResetAll snaps badge cleanly back above center orb & hides Reset button
+    bw.addon.LayoutEdit.SetEditing(true)
+    bw.addon.LayoutEdit.ResetAll()
+    check(not bw.addon.hasCustomRotationBadgePosition(), "LayoutEdit.ResetAll clears custom badge coordinates")
+    local ptReset = badgeW._points[1]
+    check(ptReset and ptReset.p == "BOTTOM" and ptReset.rel == hudW.primary and ptReset.rp == "TOP" and ptReset.y == 26,
+        "LayoutEdit.ResetAll snaps badge back above center orb")
+    check(not rotPage.rotBadgeResetBtn:IsShown(), "Resetting badge hides Reset Position button on config page")
+
+    -- Right-click in LayoutEdit mode also resets custom position
+    if badgeW._scripts.OnDragStart then badgeW._scripts.OnDragStart(badgeW) end
+    if badgeW._scripts.OnDragStop then badgeW._scripts.OnDragStop(badgeW) end
+    check(bw.addon.hasCustomRotationBadgePosition(), "Re-dragging badge sets custom position again")
+    if badgeW._scripts.OnMouseUp then badgeW._scripts.OnMouseUp(badgeW, "RightButton") end
+    check(not bw.addon.hasCustomRotationBadgePosition(), "Right-click on badge in LayoutEdit resets position to default")
+    bw.addon.LayoutEdit.SetEditing(false)
+
+    -- Non-Warrior (Mage) default badge sits cleanly at +14 above center orb
+    local bm = makeEnv({class = "MAGE", talents = {0, 0, 51}})
+    bm.fire("PLAYER_LOGIN")
+    bm.fire("PLAYER_ENTERING_WORLD")
+    bm.addon.DB.Set("hud", "rotationShowBadge", true)
+    bm.addon.LayoutEdit.SetEditing(true)
+    local ptM = bm.env.TigerHUDFrame.rotationControls.badge._points[1]
+    check(ptM and ptM.p == "BOTTOM" and ptM.rel == bm.env.TigerHUDFrame.primary and ptM.rp == "TOP" and ptM.y == 14,
+        "Non-Warrior (Mage) fullBronze default badge sits cleanly above orb at y=14 (got " .. tostring(ptM and ptM.y) .. ")")
+    bm.addon.LayoutEdit.SetEditing(false)
+
+    -- E6. Action button styles (Bronze / Diablo Gothic / Diablo Blood / Cold Steel / Flat) + THUD1 round-trip + UI picker
+    local bs = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[23881]=true, [1680]=true, [6673]=true, [7386]=true},
+        spellNames = {[23881]="嗜血", [1680]="旋风斩", [6673]="战斗怒吼", [7386]="破甲攻击"},
+        targetExists = true, targetEnemy = true,
+    })
+    bs.fire("PLAYER_LOGIN")
+    bs.fire("PLAYER_ENTERING_WORLD")
+    local hudS = bs.env.TigerHUDFrame
+    local z3S = hudS.zoneSlots.zone3[1]
+    local z2S = bs.addon.getTargetDebuffZoneFrame().tiles[1]
+    local z1S = bs.env.TigerHUDBuffMonitor.tiles[1]
+    local bdgS = hudS.rotationControls.badge
+    bs.addon.DB.Set("hud", "rotationShowBadge", true)
+    bs.tick(0.25)
+
+    -- Verify 5 styles registered
+    check(#bs.addon.Theme.BUTTON_STYLE_ORDER == 5, "Theme registers 5 action button styles")
+    check(bs.addon.Theme.BUTTON_STYLES.diablo ~= nil and bs.addon.Theme.BUTTON_STYLES.diabloBlood ~= nil,
+        "Theme includes Diablo Gothic and Diablo Blood button styles")
+
+    -- Switch to Diablo Gothic -> propagates across Z3-6, Z1 Buffs, Z2 Debuffs, and Standalone Badge (in BOTH fullBronze & monitorOnly!)
+    bs.addon.DB.Set("hud", "buttonStyle", "diablo")
+    bs.tick(0.25)
+    check(z3S.rim:GetTexture():find("SlotDiablo.tga", 1, true) ~= nil and z3S.rim:IsShown(),
+        "Diablo Gothic applies SlotDiablo.tga to HUD action tiles")
+    check(z3S.empty:GetTexture():find("SlotDarkEmpty.tga", 1, true) ~= nil,
+        "Diablo Gothic applies SlotDarkEmpty.tga backdrop")
+    check(z1S.border:GetTexture():find("SlotDiablo.tga", 1, true) ~= nil and not z1S.flatBorder:IsShown(),
+        "Diablo Gothic propagates to BuffMonitor tiles")
+    check(z2S.border:GetTexture():find("SlotDiablo.tga", 1, true) ~= nil and not z2S.flatBorder:IsShown(),
+        "Diablo Gothic propagates to TargetDebuffZone tiles")
+    check(bdgS.frame:GetTexture():find("SlotDiablo.tga", 1, true) ~= nil and bdgS.frame:IsShown(),
+        "Diablo Gothic propagates to standalone recommended-spell badge")
+
+    -- Explicit Diablo Gothic stays active even in monitorOnly mode (does not get overridden to flat!)
+    bs.addon.DB.SetHUDMode("monitorOnly")
+    check(z3S.rim:GetTexture():find("SlotDiablo.tga", 1, true) ~= nil and z3S.rim:IsShown() and not z3S.flatBorder:IsShown(),
+        "Explicit Diablo Gothic persists cleanly in monitorOnly mode")
+    bs.addon.DB.SetHUDMode("fullBronze")
+
+    -- Diablo Blood & Cold Steel & Flat in fullBronze
+    bs.addon.DB.Set("hud", "buttonStyle", "diabloBlood")
+    check(z3S.rim:GetTexture():find("SlotDiabloBlood.tga", 1, true) ~= nil, "Diablo Blood applies SlotDiabloBlood.tga")
+    bs.addon.DB.Set("hud", "buttonStyle", "steel")
+    check(z3S.rim:GetTexture():find("SlotSteel.tga", 1, true) ~= nil, "Cold Steel applies SlotSteel.tga")
+    bs.addon.DB.Set("hud", "buttonStyle", "flat")
+    check(z3S.flatBorder:IsShown() and not z3S.rim:IsShown(), "Flat style applies crisp 1px black border even in fullBronze")
+
+    -- THUD1 share string round-trip preserves buttonStyle
+    bs.addon.DB.Set("hud", "buttonStyle", "diabloBlood")
+    local exportedBS = bs.addon.DB.ExportHUDString()
+    check(exportedBS:find("bs=diabloBlood", 1, true) ~= nil, "THUD1 export includes buttonStyle (bs=diabloBlood)")
+    bs.addon.DB.Set("hud", "buttonStyle", "bronze")
+    local okImpBS = bs.addon.DB.ImportHUDString(exportedBS)
+    check(okImpBS and bs.addon.DB.Get("hud", "buttonStyle") == "diabloBlood",
+        "THUD1 import restores buttonStyle=diabloBlood cleanly")
+
+    -- Appearance page renders 5 visual style cards and clicking Diablo updates DB
+    bs.addon.Shell.Open("appearance")
+    local appPage = bs.env.TigerHUDMainFrame.viewport._children[1]
+    check(appPage and appPage.btnStyleCards and appPage.btnStyleCards.diablo and appPage.btnStyleCards.diabloBlood
+        and appPage.btnStyleCards.bronze and appPage.btnStyleCards.steel and appPage.btnStyleCards.flat,
+        "Appearance page renders all 5 interactive button style preview cards")
+    appPage.btnStyleCards.diablo._scripts.OnClick(appPage.btnStyleCards.diablo)
+    check(bs.addon.DB.Get("hud", "buttonStyle") == "diablo", "Clicking Diablo preview card activates Diablo Gothic style")
+
+    -- E7. Warrior Rend (772) TTD / target remaining health coverage gate (readable HP + measured DPS + Dummy + 16001 Secret fallback)
+    local curTargetHP, curTargetMaxHP, curTargetCls = 3500, 3500, "normal"
+    local wr = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[6673]=true, [772]=true, [78]=true}, -- Battle Shout, Rend, Heroic Strike (isolate Rend vs Heroic Strike)
+        spellNames = {[6673]="战斗怒吼", [772]="撕裂", [78]="英勇打击", [5308]="斩杀"},
+        spellBook = {{id=6673, name="战斗怒吼"}, {id=772, name="撕裂"}, {id=78, name="英勇打击"}},
+        playerAuras = {[6673] = {spellId = 6673, duration = 120, expirationTime = 1120}},
+        targetExists = true, targetEnemy = true,
+    })
+    wr.env.UnitHealth = function(u) return u == "target" and curTargetHP or 5000 end
+    wr.env.UnitHealthMax = function(u) return u == "target" and curTargetMaxHP or 5000 end
+    wr.env.UnitClassification = function(u) return u == "target" and curTargetCls or "normal" end
+    wr.fire("PLAYER_LOGIN")
+    wr.fire("PLAYER_ENTERING_WORLD")
+    wr.addon.DB.Set("hud", "rotationOnlyOnHUD", false)
+    wr.setCombat(true)
+    wr.fire("PLAYER_REGEN_DISABLED")
+
+    -- Verify all 3 Warrior specs have minTTD = 15 on Rend (772)
+    for _, sp in ipairs({"protection", "arms", "fury"}) do
+        local foundRendTTD = false
+        for _, rule in ipairs(wr.addon.RotationAdvisor.ROTATIONS.WARRIOR[sp]) do
+            if rule.id == 772 and rule.minTTD == 15 then foundRendTTD = true end
+        end
+        check(foundRendTTD, "Warrior:" .. sp .. " Rend (772) requires minTTD=15s")
+    end
+
+    -- 1) Low-HP Lv60 normal mob (3500 HP, baseline ~461 DPS -> TTD ~7.6s < 15s) -> MUST skip Rend and recommend Heroic Strike (78)
+    wr.tick(0.25)
+    local stLow = wr.addon.getRotationState()
+    check(stLow.recommendedID == 78, "Warrior skips Rend on low-HP mob (3500 HP, TTD<15s) and recommends Heroic Strike (got " .. tostring(stLow.recommendedID) .. ")")
+
+    -- 2) High-HP Elite (20000 HP, baseline ~461 DPS -> TTD ~43s >= 15s) -> MUST recommend Rend (772)
+    curTargetHP, curTargetMaxHP, curTargetCls = 20000, 20000, "elite"
+    wr.fire("PLAYER_TARGET_CHANGED")
+    wr.tick(0.25)
+    local stHigh = wr.addon.getRotationState()
+    check(stHigh.recommendedID == 772, "Warrior recommends Rend on high-HP elite (20000 HP, TTD>=15s) (got " .. tostring(stHigh.recommendedID) .. ")")
+
+    -- 3) Real measured DPS: 20000 -> 18000 over 2.0s (~1000 DPS -> TTD 18s >= 15s) -> still recommends Rend
+    wr.tick(0.25)
+    curTargetHP = 19500
+    wr.tick(0.25) -- anchors dmgStartHP=20000, dmgStartTime=now-0.25
+    curTargetHP = 18000
+    wr.tick(1.75) -- dt=2.0s, dmg=2000 -> dps=1000 -> TTD=18s >= 15s
+    local stMidOK = wr.addon.getRotationState()
+    check(stMidOK.recommendedID == 772, "Warrior maintains Rend when measured TTD=18s >= 15s (got " .. tostring(stMidOK.recommendedID) .. ")")
+
+    -- Target drops to 12000 HP over 8.0s total (dps=1000 -> TTD=12s < 15s) -> MUST skip Rend!
+    curTargetHP = 12000
+    wr.tick(6.0)
+    local stMidLow = wr.addon.getRotationState()
+    check(stMidLow.recommendedID == 78, "Warrior stops refreshing Rend when measured TTD=12s < 15s (got " .. tostring(stMidLow.recommendedID) .. ")")
+
+    -- 4) Training Dummy (stays at 100% HP in combat for >2s) -> TTD=inf -> recommends Rend
+    curTargetHP, curTargetMaxHP, curTargetCls = 100, 100, "normal"
+    wr.fire("PLAYER_TARGET_CHANGED")
+    wr.tick(0.25)
+    wr.tick(2.25)
+    local stDummy = wr.addon.getRotationState()
+    check(stDummy.recommendedID == 772 and stDummy.targetTTD == math.huge, "Warrior recommends Rend on undamaged Training Dummy (TTD=inf)")
+
+    -- 5) Interface 16001 Secret target HP fallback:
+    local origIsUsable = wr.env.C_Spell.IsSpellUsable
+    local executeActive = false
+    wr.env.C_Spell.IsSpellUsable = function(id)
+        if id == 5308 then return executeActive, false end
+        return origIsUsable(id)
+    end
+    curTargetHP, curTargetMaxHP = wr.secret, wr.secret
+
+    curTargetCls = "worldboss"
+    wr.fire("PLAYER_TARGET_CHANGED")
+    wr.tick(0.25)
+    check(wr.addon.getRotationState().recommendedID == 772, "16001 Secret HP: recommends Rend on worldboss")
+
+    curTargetCls = "normal"
+    wr.fire("PLAYER_TARGET_CHANGED")
+    wr.tick(0.25)
+    check(wr.addon.getRotationState().recommendedID == 78, "16001 Secret HP: skips Rend on normal trash mob")
+
+    curTargetCls = "elite"
+    executeActive = false
+    wr.fire("PLAYER_TARGET_CHANGED")
+    wr.tick(0.25)
+    check(wr.addon.getRotationState().recommendedID == 772, "16001 Secret HP: recommends Rend on elite above Execute range")
+
+    executeActive = true
+    wr.tick(0.25)
+    check(wr.addon.getRotationState().recommendedID == 78, "16001 Secret HP: skips Rend on elite once Execute (<=20% HP) is active")
+
+    -- E8. Individual 6-zone toggles (vitals+orb only) & Standalone Rotation-Only mode (rotationOnly)
+    local mz = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[23881]=true, [1680]=true, [6673]=true, [7386]=true, [871]=true, [6552]=true, [12328]=true},
+        spellNames = {[23881]="嗜血", [1680]="旋风斩", [6673]="战斗怒吼", [7386]="破甲攻击", [871]="盾墙", [6552]="拳击", [12328]="死亡之愿"},
+        spellBook = {
+            {id=23881, name="嗜血"}, {id=1680, name="旋风斩"}, {id=6673, name="战斗怒吼"},
+            {id=7386, name="破甲攻击"}, {id=871, name="盾墙"}, {id=6552, name="拳击"}, {id=12328, name="死亡之愿"},
+        },
+        targetExists = true, targetEnemy = true,
+    })
+    mz.fire("PLAYER_LOGIN")
+    mz.fire("PLAYER_ENTERING_WORLD")
+    local hudM = mz.env.TigerHUDFrame
+    local function countShownSlots(zoneKey)
+        local n = 0
+        for _, s in ipairs(hudM.zoneSlots[zoneKey]) do
+            if s.button:IsShown() then n = n + 1 end
+        end
+        return n
+    end
+
+    -- Initially all 6 zones have active items / frames shown
+    check(countShownSlots("zone3") > 0 and countShownSlots("zone4") > 0, "Initially zone3 & zone4 show slots")
+    check(mz.env.TigerHUDBuffMonitor:IsShown(), "Initially zone1 BuffMonitor is shown")
+
+    -- Disable ONLY zone3 -> zone3 hides while zone4/zone5/zone6/zone1 remain visible
+    mz.addon.setZoneEnabled("zone3", false)
+    check(countShownSlots("zone3") == 0, "Disabling zone3 hides all zone3 action buttons")
+    check(countShownSlots("zone4") > 0 and mz.env.TigerHUDBuffMonitor:IsShown(), "Other zones stay visible when only zone3 disabled")
+
+    -- Disable ALL 6 zones ("全关") in fullBronze -> ONLY Player/Target HP bars + Center Orb remain!
+    mz.addon.setAllZonesEnabled(false)
+    check(hudM:IsShown() and hudM.player:IsShown() and hudM.target:IsShown() and hudM.primary:IsShown(),
+        "With all 6 zones disabled in fullBronze, Player/Target health bars + Center Orb stay shown")
+    check(not mz.env.TigerHUDBuffMonitor:IsShown(), "All zones off hides Zone 1 BuffMonitor")
+    check(mz.addon.getTargetDebuffZoneFrame():GetAlpha() == 0, "All zones off hides Zone 2 TargetDebuffZone")
+    check(countShownSlots("zone3") == 0 and countShownSlots("zone4") == 0
+        and countShownSlots("zone5") == 0 and countShownSlots("zone6") == 0,
+        "All zones off hides all 32 slots across zones 3..6")
+
+    -- Even with all 6 zones off, enabling standalone badge still recommends optimal spells
+    mz.addon.DB.Set("hud", "rotationShowBadge", true)
+    mz.tick(0.25)
+    check(mz.env.TigerHUDRotationBadge:IsShown() and mz.addon.getRotationState().recommendedID ~= nil,
+        "Standalone badge continues recommending spells even when all 6 zones are turned off")
+
+    -- THUD1 share string preserves per-zone enabled mask (ze=101010)
+    mz.addon.setZoneEnabled("zone1", true)
+    mz.addon.setZoneEnabled("zone2", false)
+    mz.addon.setZoneEnabled("zone3", true)
+    mz.addon.setZoneEnabled("zone4", false)
+    mz.addon.setZoneEnabled("zone5", true)
+    mz.addon.setZoneEnabled("zone6", false)
+    local zeStr = mz.addon.DB.ExportHUDString()
+    check(zeStr:find("ze=101010", 1, true) ~= nil, "THUD1 export encodes per-zone enabled bitmask (ze=101010)")
+    mz.addon.setAllZonesEnabled(true)
+    local okZe = mz.addon.DB.ImportHUDString(zeStr)
+    check(okZe and mz.addon.DB.Get("hud", "zone1Enabled") == true and mz.addon.DB.Get("hud", "zone2Enabled") == false
+        and mz.addon.DB.Get("hud", "zone3Enabled") == true and mz.addon.DB.Get("hud", "zone4Enabled") == false,
+        "THUD1 import restores exact per-zone enabled mask")
+    mz.addon.setAllZonesEnabled(true)
+
+    -- Standalone Rotation-Only mode ("rotationOnly" / 独立循环): hides entire HUD + buffs, shows ONLY movable badge + pill!
+    mz.addon.DB.Set("hud", "rotationShowBadge", false) -- even if badge checkbox was off, rotationOnly shows it!
+    mz.addon.DB.SetHUDMode("rotationOnly")
+    mz.tick(0.25)
+    check(not hudM:IsShown(), "rotationOnly mode hides main Bronze/Monitor HUD frame")
+    check(not mz.env.TigerHUDBuffMonitor:IsShown(), "rotationOnly mode hides BuffMonitor")
+    check(mz.env.TigerHUDRotationBadge:IsShown(), "rotationOnly mode shows standalone recommended-spell badge")
+    check(mz.env.TigerHUDRotationBadge.standalonePill:IsShown(), "rotationOnly mode shows compact ST/AOE toggle pill below badge")
+    check(mz.addon.getRotationState().recommendedID ~= nil, "rotationOnly mode evaluates and recommends spells via standalone loop")
+
+    -- LayoutEdit works cleanly in rotationOnly mode even OOC with no target
+    mz.setTarget(false, false)
+    mz.fire("PLAYER_TARGET_CHANGED")
+    mz.tick(0.25)
+    check(not mz.env.TigerHUDRotationBadge:IsShown(), "rotationOnly badge hides cleanly OOC with no target when locked")
+    mz.addon.LayoutEdit.SetEditing(true)
+    check(mz.env.TigerHUDRotationBadge:IsShown() and mz.env.TigerHUDRotationBadge:IsMouseEnabled(),
+        "LayoutEdit in rotationOnly unlocks standalone badge preview for dragging")
+    check(not hudM.handle:IsShown(), "LayoutEdit in rotationOnly does NOT show hidden HUD drag handle")
+    mz.addon.LayoutEdit.SetEditing(false)
+
+    -- Switching to "off" hides EVERYTHING including standalone badge
+    mz.setTarget(true, true)
+    mz.fire("PLAYER_TARGET_CHANGED")
+    mz.addon.DB.SetHUDMode("off")
+    mz.tick(0.25)
+    check(not hudM:IsShown() and not mz.env.TigerHUDRotationBadge:IsShown(),
+        "HUD mode 'off' cleanly hides both HUD and standalone rotation badge")
+
+    -- Verify UI controls on 技能栏位 & 界面外观
+    mz.addon.DB.SetHUDMode("fullBronze")
+    mz.addon.Shell.Open("zones")
+    local zPage = mz.env.TigerHUDMainFrame.viewport._children[1]
+    check(zPage and zPage.zoneEnableToggle ~= nil, "技能栏位 page exposes per-group enable toggle")
+    mz.addon.Shell.Open("appearance")
+    local aPage = mz.env.TigerHUDMainFrame.viewport._children[2]
+    check(aPage and aPage.zoneChecks and aPage.zoneChecks.zone1 and aPage.zoneChecks.zone6
+        and aPage.zonesAllOnBtn and aPage.zonesAllOffBtn,
+        "界面外观 page exposes all 6 zone toggles plus All-On / All-Off quick buttons")
+
+    -- E9. Context-aware Tactical Combat Layer (Open World interrupts/defensives/CC vs Dungeon vs Raid pure DPS!)
+    local curPlayerHP, curPlayerMaxHP = 5000, 5000
+    local inInstFlag, instTypeVal = false, "none"
+    local castName, castNotInt = nil, false
+    local tCls = "normal"
+    local wt = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[6673]=true, [23881]=true, [6552]=true, [871]=true, [5246]=true, [78]=true},
+        spellNames = {[6673]="战斗怒吼", [23881]="嗜血", [6552]="拳击", [871]="盾墙", [5246]="破胆怒吼", [78]="英勇打击"},
+        spellBook = {
+            {id=6673, name="战斗怒吼"}, {id=23881, name="嗜血"}, {id=6552, name="拳击"},
+            {id=871, name="盾墙"}, {id=5246, name="破胆怒吼"}, {id=78, name="英勇打击"},
+        },
+        playerAuras = {[6673] = {spellId = 6673, duration = 120, expirationTime = 1120}},
+        targetExists = true, targetEnemy = true,
+    })
+    wt.env.UnitHealth = function(u) return u == "player" and curPlayerHP or 20000 end
+    wt.env.UnitHealthMax = function(u) return u == "player" and curPlayerMaxHP or 20000 end
+    wt.env.IsInInstance = function() return inInstFlag, instTypeVal end
+    wt.env.UnitClassification = function(u) return u == "target" and tCls or "normal" end
+    wt.env.UnitCastingInfo = function(u)
+        if u == "target" and castName then
+            return castName, castName, 135812, 100000, 102000, false, "cast-1", castNotInt, 133
+        end
+        return nil
+    end
+    wt.fire("PLAYER_LOGIN")
+    wt.fire("PLAYER_ENTERING_WORLD")
+    wt.addon.DB.Set("hud", "rotationOnlyOnHUD", false)
+    wt.setCombat(true)
+    wt.fire("PLAYER_REGEN_DISABLED")
+
+    -- Verify all 9 classes have non-empty TACTICAL_RULES
+    for _, clsName in ipairs({"WARRIOR","PALADIN","HUNTER","ROGUE","PRIEST","SHAMAN","MAGE","WARLOCK","DRUID"}) do
+        local tr = wt.addon.RotationAdvisor.TACTICAL_RULES[clsName]
+        check(type(tr) == "table" and #tr >= 3, clsName .. " has >= 3 tactical survival/interrupt rules")
+    end
+
+    -- 1) Open world healthy + no cast -> pure DPS (Bloodthirst 23881)
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 23881 and wt.addon.getRotationState().combatContext == "openWorld",
+        "Open world healthy & no enemy cast recommends DPS Bloodthirst (23881)")
+
+    -- 2) Open world target starts interruptible cast -> immediately recommends Pummel (6552)!
+    castName, castNotInt = "火球术", false
+    wt.fire("UNIT_SPELLCAST_START", "target")
+    local stKick = wt.addon.getRotationState()
+    check(stKick.recommendedID == 6552 and stKick.recommendedReason == "打断施法",
+        "Open world interruptible cast triggers Pummel (6552) immediately (got " .. tostring(stKick.recommendedID) .. ")")
+
+    -- 3) Uninterruptible cast (notInterruptible=true) -> skips Pummel, recommends DPS!
+    castNotInt = true
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 23881,
+        "Uninterruptible enemy cast does NOT waste Pummel")
+
+    -- 4) Secret notInterruptible in 16001 -> safe no-crash fallback to DPS!
+    castNotInt = wt.secret
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 23881,
+        "16001 Secret notInterruptible degrades safely to DPS without error")
+    castName, castNotInt = nil, false
+
+    -- 5) Open world low HP (25%) -> recommends Shield Wall (871) emergency save!
+    curPlayerHP = 1250
+    wt.tick(0.25)
+    local stEmerg = wt.addon.getRotationState()
+    check(stEmerg.recommendedID == 871 and stEmerg.recommendedReason == "危急保命",
+        "Open world 25% HP recommends Shield Wall (871) emergency save")
+
+    -- Cast Shield Wall -> enters cooldown -> still 25% HP on normal mob -> falls through to panic CC Intimidating Shout (5246)!
+    wt.setCooldown(871, wt.env.GetTime(), 300, false)
+    wt.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c-sw", 871)
+    wt.tick(0.25)
+    local stCC = wt.addon.getRotationState()
+    check(stCC.recommendedID == 5246 and stCC.recommendedReason == "危急控场",
+        "Open world 25% HP with Shield Wall on CD recommends panic CC Intimidating Shout (5246)")
+
+    -- On worldboss at 25% HP with Shield Wall on CD -> skips nonBoss panic CC (5246), recommends DPS!
+    tCls = "worldboss"
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 23881,
+        "Never wastes panic CC on immune worldboss")
+    tCls = "normal"
+
+    -- 6) 5-man Dungeon ("party"): NEVER recommends AoE fear (5246), STILL recommends Pummel on casts!
+    inInstFlag, instTypeVal = true, "party"
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 23881,
+        "5-man dungeon never recommends open-world AoE fear (5246) that pulls extra packs")
+    castName, castNotInt = "暗影箭", false
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 6552,
+        "5-man dungeon still recommends interrupt Pummel (6552) on interruptible casts")
+
+    -- 7) RAID ("raid"): STRICT PURE DPS APL! Even at 20% HP + enemy casting interruptible spell, ignores tactical overrides!
+    inInstFlag, instTypeVal = true, "raid"
+    curPlayerHP = 1000
+    castName, castNotInt = "暗影箭", false
+    wt.tick(0.25)
+    local stRaid = wt.addon.getRotationState()
+    check(stRaid.combatContext == "raid" and stRaid.recommendedID == 23881,
+        "Inside Raid: strictly follows pure DPS APL (Bloodthirst 23881) even at low HP & enemy cast (got " .. tostring(stRaid.recommendedID) .. ")")
+
+    -- 8) User toggle rotationSmartTactics=false disables tactical layer even in open world
+    inInstFlag, instTypeVal = false, "none"
+    wt.addon.DB.Set("hud", "rotationSmartTactics", false)
+    wt.tick(0.25)
+    check(wt.addon.getRotationState().recommendedID == 23881,
+        "Turning off rotationSmartTactics forces pure DPS APL even in open world")
+
+    -- 9) Open-world Mage defensive shield (Ice Barrier 11426 at 55% HP, skipped once cast/active!)
+    local mgHasBarrier = false
+    local mg = makeEnv({
+        class = "MAGE",
+        talents = {0, 0, 51},
+        learned = {[1459]=true, [11426]=true, [116]=true},
+        spellNames = {[1459]="奥术智慧", [11426]="寒冰护体", [116]="寒冰箭"},
+        spellBook = {{id=1459, name="奥术智慧"}, {id=11426, name="寒冰护体"}, {id=116, name="寒冰箭"}},
+        playerAuras = {[1459] = {spellId = 1459, duration = 1800, expirationTime = 2800}},
+        targetExists = true, targetEnemy = true,
+    })
+    mg.env.UnitHealth = function(u) return u == "player" and 2750 or 15000 end -- 55% player HP
+    mg.env.UnitHealthMax = function(u) return u == "player" and 5000 or 15000 end
+    local origGetAura = mg.env.C_UnitAuras.GetPlayerAuraBySpellID
+    mg.env.C_UnitAuras.GetPlayerAuraBySpellID = function(id)
+        if id == 11426 and mgHasBarrier then return {spellId = 11426, duration = 60, expirationTime = 1060} end
+        return origGetAura(id)
+    end
+    mg.fire("PLAYER_LOGIN")
+    mg.fire("PLAYER_ENTERING_WORLD")
+    mg.addon.DB.Set("hud", "rotationOnlyOnHUD", false)
+    mg.setCombat(true)
+    mg.fire("PLAYER_REGEN_DISABLED")
+    mg.tick(0.25)
+    check(mg.addon.getRotationState().recommendedID == 11426,
+        "Open-world Frost Mage at 55% HP without Ice Barrier recommends Ice Barrier (11426)")
+    mgHasBarrier = true
+    mg.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c-ib", 11426)
+    mg.tick(0.25)
+    check(mg.addon.getRotationState().recommendedID == 116,
+        "Open-world Frost Mage with Ice Barrier already active proceeds cleanly to Frostbolt (116)")
+
+    -- E10. Sidebar 显示模式 page + upgraded health bars + mouseover tooltips across HP bars, Target/Player debuffs, ToT + ToT auras, Z1/Z2
+    local ht = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[6673]=true, [7386]=true, [23881]=true},
+        spellNames = {[6673]="战斗怒吼", [7386]="破甲攻击", [23881]="嗜血"},
+        targetExists = true, targetEnemy = true, targetHP = 12400, targetHPMax = 15000,
+    })
+    local tipCalls = {}
+    local tipOwner = nil
+    ht.env.GameTooltip = {
+        SetOwner = function(_, o) tipOwner = o end,
+        IsOwned = function(_, o) return tipOwner == o end,
+        SetUnit = function(_, u) tipCalls[#tipCalls + 1] = "unit:" .. tostring(u) end,
+        SetUnitBuff = function(_, u, i) tipCalls[#tipCalls + 1] = "buff:" .. tostring(u) .. ":" .. tostring(i) end,
+        SetUnitDebuff = function(_, u, i) tipCalls[#tipCalls + 1] = "debuff:" .. tostring(u) .. ":" .. tostring(i) end,
+        SetUnitAura = function(_, u, i, f) tipCalls[#tipCalls + 1] = "aura:" .. tostring(u) .. ":" .. tostring(i) .. ":" .. tostring(f) end,
+        SetSpellByID = function(_, id) tipCalls[#tipCalls + 1] = "spell:" .. tostring(id) end,
+        SetText = function() end, AddLine = function() end,
+        Show = function() tipCalls[#tipCalls + 1] = "SHOW" end,
+        Hide = function() tipCalls[#tipCalls + 1] = "HIDE" end,
+    }
+    ht.env.UnitExists = function(u)
+        return u == "player" or u == "target" or u == "targettarget"
+    end
+    ht.env.UnitClassification = function(u) return u == "target" and "elite" or "normal" end
+    ht.env.C_UnitAuras.GetAuraDataByIndex = function(unit, idx, filter)
+        if idx == 1 and (unit == "player" or unit == "target" or unit == "targettarget") then
+            return {icon = 132333, duration = 15, expirationTime = 1015}
+        end
+        return nil
+    end
+
+    ht.fire("PLAYER_LOGIN")
+    ht.fire("PLAYER_ENTERING_WORLD")
+    ht.fire("UNIT_AURA", "player")
+    ht.fire("UNIT_AURA", "target")
+    ht.fire("UNIT_AURA", "targettarget")
+    ht.tick(0.5)
+
+    local hudH = ht.env.TigerHUDFrame
+    -- Upgraded health bar text: compact value + % & level/elite tag
+    check(hudH.player.text:GetText() == "5000 · 100%", "Player HP bar displays compact value + % (got " .. tostring(hudH.player.text:GetText()) .. ")")
+    check(hudH.target.text:GetText() == "12.4k · 83%", "Target HP bar displays compact k-formatted value + % (got " .. tostring(hudH.target.text:GetText()) .. ")")
+    check(hudH.target.levelLabel:GetText() == "60+", "Target HP bar displays elite level badge 60+ (got " .. tostring(hudH.target.levelLabel:GetText()) .. ")")
+
+    -- Hover Player & Target HP bars -> unit tooltips
+    tipCalls = {}
+    hudH.player.clickButton._scripts.OnEnter(hudH.player.clickButton)
+    check(tipCalls[1] == "unit:player" and tipCalls[2] == "SHOW", "Hovering Player HP bar displays player unit tooltip")
+    hudH.player.clickButton._scripts.OnLeave(hudH.player.clickButton)
+    check(tipCalls[3] == "HIDE", "Leaving Player HP bar hides tooltip")
+
+    tipCalls = {}
+    hudH.target.clickButton._scripts.OnEnter(hudH.target.clickButton)
+    check(tipCalls[1] == "unit:target" and tipCalls[2] == "SHOW", "Hovering Target HP bar displays target unit tooltip")
+
+    -- Hover Target-of-Target & ToT Buff/Debuff icons
+    local tot = hudH.targetOfTarget
+    check(tot ~= nil and tot.buffSlots and tot.debuffSlots, "ToT frame creates hoverable buff and debuff micro-rows")
+    tipCalls = {}
+    tot._scripts.OnEnter(tot)
+    check(tipCalls[1] == "unit:targettarget" and tipCalls[2] == "SHOW", "Hovering Target-of-Target displays targettarget unit tooltip")
+    tipCalls = {}
+    tot.buffSlots[1].frame._scripts.OnEnter(tot.buffSlots[1].frame)
+    check(tipCalls[1] == "buff:targettarget:1" and tipCalls[2] == "SHOW", "Hovering ToT buff icon displays targettarget buff tooltip")
+    tipCalls = {}
+    tot.debuffSlots[1].frame._scripts.OnEnter(tot.debuffSlots[1].frame)
+    check(tipCalls[1] == "debuff:targettarget:1" and tipCalls[2] == "SHOW", "Hovering ToT debuff icon displays targettarget debuff tooltip")
+
+    -- Hover TargetState Target Debuffs & Player Debuffs
+    local ts = hudH.targetState
+    check(ts and ts.debuffs and ts.debuffs.player[1].frame:IsMouseEnabled() and ts.debuffs.target[1].frame:IsMouseEnabled(),
+        "TargetState player & target debuff slots are hover-enabled frames")
+    tipCalls = {}
+    ts.debuffs.target[1].frame._scripts.OnEnter(ts.debuffs.target[1].frame)
+    check(tipCalls[1] == "debuff:target:1" and tipCalls[2] == "SHOW", "Hovering Target debuff icon displays target debuff tooltip")
+    tipCalls = {}
+    ts.debuffs.player[1].frame._scripts.OnEnter(ts.debuffs.player[1].frame)
+    check(tipCalls[1] == "debuff:player:1" and tipCalls[2] == "SHOW", "Hovering Player debuff icon displays player debuff tooltip")
+
+    -- Hover Zone 1 BuffMonitor & Zone 2 TargetDebuffZone tiles
+    local bmTile = ht.env.TigerHUDBuffMonitor.tiles[1]
+    local z2Tile = ht.addon.getTargetDebuffZoneFrame().tiles[1]
+    check(bmTile:IsMouseEnabled() and z2Tile:IsMouseEnabled(), "Zone 1 BuffMonitor and Zone 2 TargetDebuffZone tiles are hover-enabled")
+    tipCalls = {}
+    z2Tile._scripts.OnEnter(z2Tile)
+    check(tipCalls[1] and tipCalls[1]:find("^spell:") ~= nil and tipCalls[2] == "SHOW", "Hovering Zone 2 debuff tile displays spell tooltip")
+
+    -- Sidebar 显示模式 page + quick presets
+    ht.addon.Shell.Open("mode")
+    local modePage = ht.env.TigerHUDMainFrame.viewport._children[1]
+    check(modePage and modePage.modeCards and modePage.modeCards.fullBronze and modePage.modeCards.monitorOnly
+        and modePage.modeCards.rotationOnly and modePage.modeCards.off,
+        "Sidebar 显示模式 page mounts all 4 plain-language mode cards")
+    modePage.presetVitalsOnly._scripts.OnClick(modePage.presetVitalsOnly)
+    check(ht.addon.DB.GetHUDMode() == "fullBronze" and ht.addon.DB.Get("hud", "zone3Enabled") == false
+        and ht.addon.DB.Get("hud", "zone1Enabled") == false,
+        "Quick preset '仅留血条 / 资源球' switches to fullBronze and disables all 6 skill groups")
+    modePage.presetPromptOnly._scripts.OnClick(modePage.presetPromptOnly)
+    check(ht.addon.DB.GetHUDMode() == "rotationOnly"
+        and ht.env.TigerHUDMainFrame.modePill.caption:GetText() == "当前模式：仅技能提示",
+        "Quick preset '纯悬浮下一技能提示' switches to rotationOnly and updates header mode badge")
+
+    -- E11. Phase 1-3 Performance & UX Verification (2-step preview, 3-tier tactical palette,
+    -- execute hairline, damage lag trail, center snap, OOC queue badge, Secret-Value passthrough)
+    local p3 = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[6673]=true, [23881]=true, [1680]=true, [6552]=true, [12975]=true, [78]=true},
+        spellNames = {[6673]="战斗怒吼", [23881]="嗜血", [1680]="旋风斩", [6552]="拳击", [12975]="破釜沉舟", [78]="英勇打击"},
+        spellBook = {
+            {id=6673, name="战斗怒吼"}, {id=23881, name="嗜血"}, {id=1680, name="旋风斩"},
+            {id=6552, name="拳击"}, {id=12975, name="破釜沉舟"}, {id=78, name="英勇打击"},
+        },
+        playerAuras = {[6673] = {spellId = 6673, duration = 120, expirationTime = 1120}},
+        targetExists = true, targetEnemy = true,
+    })
+    local p3PlayerHP, p3TargetHP, p3CastName, p3CastNoInt = 5000, 20000, nil, false
+    p3.env.UnitHealth = function(u) return u == "player" and p3PlayerHP or p3TargetHP end
+    p3.env.UnitHealthMax = function(u) return u == "player" and 5000 or 20000 end
+    p3.env.UnitCastingInfo = function(u)
+        if u == "target" and p3CastName then return p3CastName, p3CastName, 136197, 999500, 1002500, false, 1, p3CastNoInt, 133 end
+        return nil
+    end
+    p3.env.IsInInstance = function() return false, "none" end
+    p3.fire("PLAYER_LOGIN")
+    p3.fire("PLAYER_ENTERING_WORLD")
+    p3.addon.DB.Set("hud", "rotationShowBadge", true)
+    p3.addon.DB.Set("hud", "rotationShowNextPreview", true)
+    p3.addon.DB.Set("hud", "rotationOnlyOnHUD", false)
+    p3.setCombat(true)
+    p3.fire("PLAYER_REGEN_DISABLED")
+    p3.tick(0.25)
+
+    -- 1) 2-Step Queue Preview ([Now] + [Next]: Whirlwind 1680 -> Bloodthirst 23881)
+    local stP3 = p3.addon.getRotationState()
+    local badgeP3 = p3.env.TigerHUDRotationBadge
+    check(stP3.recommendedID == 1680 and stP3.nextID == 23881 and stP3.nextID ~= stP3.recommendedID,
+        "2-step queue preview tracks distinct next spell Whirlwind(1680) -> Bloodthirst(23881) (got "
+            .. tostring(stP3.recommendedID) .. " -> " .. tostring(stP3.nextID) .. ")")
+    check(badgeP3 and badgeP3.nextTile and badgeP3.nextTile:IsShown(),
+        "Floating skill prompt shows 28x28 next-spell preview tile when rotationShowNextPreview=true")
+    p3.addon.DB.Set("hud", "rotationShowNextPreview", false)
+    p3.tick(0.25)
+    check(not badgeP3.nextTile:IsShown(), "Disabling rotationShowNextPreview hides mini next-spell tile")
+    p3.addon.DB.Set("hud", "rotationShowNextPreview", true)
+
+    -- 2) 3-Tier Semantic Tactical Glow Palette (Interrupt=cyan, Survival=crimson, DPS=user palette)
+    p3CastName, p3CastNoInt = "暗影箭", false
+    p3.fire("UNIT_SPELLCAST_START", "target")
+    check(badgeP3.rotationGlow and badgeP3.rotationGlow.appliedStyle == "tacticalInterrupt",
+        "Interrupt recommendation overrides glow palette to electric-cyan tacticalInterrupt")
+    p3CastName = nil
+    p3.fire("UNIT_SPELLCAST_STOP", "target")
+    p3PlayerHP = 900 -- 18% HP -> Last Stand / survival
+    p3.fire("UNIT_HEALTH", "player")
+    p3.tick(0.25)
+    check(badgeP3.rotationGlow and badgeP3.rotationGlow.appliedStyle == "tacticalSurvival",
+        "Low-HP survival recommendation overrides glow palette to crimson tacticalSurvival")
+    p3PlayerHP = 5000
+    p3.fire("UNIT_HEALTH", "player")
+    p3.tick(0.25)
+    check(badgeP3.rotationGlow and badgeP3.rotationGlow.appliedStyle == "gold",
+        "Healthy DPS recommendation restores user's chosen glow palette (gold)")
+
+    -- 3) Target Execute Hairline (20% Warrior) & Damage Lag Trail (16001 Secret-Value safe!)
+    local p3Hud = p3.env.TigerHUDFrame
+    check(p3Hud.target.execTick and p3Hud.target.execTick:IsShown(),
+        "Warrior target health bar renders 1px execute-threshold hairline on hostile target")
+    check(p3Hud.target.lagFill ~= nil, "Target health bar mounts restrained damage lag trail bar")
+    p3TargetHP = 12000 -- 60% HP drop from 100%
+    p3.fire("UNIT_HEALTH", "target")
+    check(p3Hud.target._lagRatio and p3Hud.target._lagRatio > 0.65 and p3Hud.target._lagTargetRatio == 0.6,
+        "Damage trail smoothly trails behind sudden target HP drop")
+    for _ = 1, 40 do p3.tick(0.05) end
+    check(math.abs((p3Hud.target._lagRatio or 0) - 0.6) < 0.01,
+        "Damage trail settles cleanly to target HP ratio and returns to dormant 0 OnUpdate")
+
+    -- 16001 Secret-Value passthrough safety check on dirty-checked Safe widget helpers
+    p3TargetHP = p3.secret
+    local secretOK = pcall(p3.fire, "UNIT_HEALTH", "target")
+    check(secretOK, "Dirty-checked health bar & damage trail survive 16001 Secret UnitHealth without error")
+
+    -- 4) LayoutEdit Center Magnetic Snap
+    check(p3.addon.LayoutEdit.SnapCenterX(7, 10) == 0 and p3.addon.LayoutEdit.SnapCenterX(-9, 10) == 0
+        and p3.addon.LayoutEdit.SnapCenterX(18, 10) == 18,
+        "LayoutEdit.SnapCenterX snaps within +/-10px to center and preserves deliberate offsets")
+
+    -- 5) Combat Queue Pending Badge in Shell
+    p3.addon.Shell.Open("mode")
+    local okMode, reasonMode = p3.addon.DB.SetHUDMode("monitorOnly")
+    check(okMode == false and p3.addon.Events.PendingOOCCount() >= 1
+        and p3.env.TigerHUDMainFrame.oocBadge and p3.env.TigerHUDMainFrame.oocBadge:IsShown(),
+        "Combat-deferred changes display visible pending badge in Config Shell footer")
+    p3.setCombat(false)
+    p3.fire("PLAYER_REGEN_ENABLED")
+    check(p3.addon.Events.PendingOOCCount() == 0 and not p3.env.TigerHUDMainFrame.oocBadge:IsShown()
+        and p3.addon.DB.GetHUDMode() == "monitorOnly",
+        "Leaving combat flushes queued mode change and auto-hides pending badge")
 end
 
 -- =========================================================================

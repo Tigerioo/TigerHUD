@@ -67,13 +67,26 @@ function ClassInfo.colorForClass(token)
     return 0.9, 0.85, 0.72
 end
 
+local spellInfoCache = {}
+local spellTextureCache = {}
+local learnedCache = {}
+local spellBookCache
+local stanceMap = {}
+local stanceDirty = true
+
 function ClassInfo.spellInfo(id)
     if not Safe.validID(id) then return nil, nil end
+    local cached = spellInfoCache[id]
+    if cached ~= nil then
+        return cached[1], cached[2]
+    end
     if C_Spell and type(C_Spell.GetSpellInfo) == "function" then
         local info = Safe.call(C_Spell.GetSpellInfo, id)
         if Safe.tableOK(info) then
             local name, icon = Safe.field(info, "name"), Safe.field(info, "iconID")
             if type(name) == "string" and name ~= "" then
+                spellInfoCache[id] = {name, icon}
+                if icon then spellTextureCache[id] = icon end
                 return name, icon
             end
         end
@@ -81,25 +94,70 @@ function ClassInfo.spellInfo(id)
     if type(GetSpellInfo) == "function" then
         local ok, name, _, icon = pcall(GetSpellInfo, id)
         if ok and Safe.readable(name) and type(name) == "string" and name ~= "" then
-            return name, Safe.readable(icon) and icon or nil
+            local safeIcon = Safe.readable(icon) and icon or nil
+            spellInfoCache[id] = {name, safeIcon}
+            if safeIcon then spellTextureCache[id] = safeIcon end
+            return name, safeIcon
         end
     end
     return nil, nil
 end
 
-local learnedCache = {}
-local spellBookCache
+function ClassInfo.spellTexture(id)
+    if not Safe.validID(id) then return nil end
+    local cached = spellTextureCache[id]
+    if cached ~= nil then return cached end
+    if C_Spell and type(C_Spell.GetSpellTexture) == "function" then
+        local tex = Safe.call(C_Spell.GetSpellTexture, id)
+        if type(tex) == "number" or type(tex) == "string" then
+            spellTextureCache[id] = tex
+            return tex
+        end
+    end
+    local _, icon = ClassInfo.spellInfo(id)
+    return icon
+end
+
+local function rebuildStanceCache()
+    stanceDirty = false
+    for k in pairs(stanceMap) do stanceMap[k] = nil end
+    if type(GetNumShapeshiftForms) ~= "function" or type(GetShapeshiftFormInfo) ~= "function" then return end
+    local count = Safe.call(GetNumShapeshiftForms)
+    if not Safe.finite(count) or count < 1 or count > 100 then return end
+    for i = 1, count do
+        local ok, texture, _, _, spellID = pcall(GetShapeshiftFormInfo, i)
+        if ok and Safe.validID(spellID) then
+            stanceMap[spellID] = {index = i, texture = Safe.readable(texture) and texture or nil}
+        end
+    end
+end
+
+function ClassInfo.stanceForSpell(id)
+    if not Safe.validID(id) then return nil, nil end
+    if stanceDirty then rebuildStanceCache() end
+    local entry = stanceMap[id]
+    if entry then return entry.index, entry.texture end
+    return nil, nil
+end
 
 local function invalidateCaches()
     learnedCache = {}
     spellBookCache = nil
+    spellInfoCache = {}
+    spellTextureCache = {}
+    stanceDirty = true
+end
+
+local function invalidateStances()
+    stanceDirty = true
 end
 
 Events.RegisterEvent("ClassInfo", "SPELLS_CHANGED", invalidateCaches)
-Events.RegisterEvent("ClassInfo", "PLAYER_REGEN_ENABLED", invalidateCaches)
 Events.RegisterEvent("ClassInfo", "PLAYER_TALENT_UPDATE", invalidateCaches)
 Events.RegisterEvent("ClassInfo", "TRAIT_CONFIG_UPDATED", invalidateCaches)
 Events.RegisterEvent("ClassInfo", "ACTIVE_COMBAT_CONFIG_CHANGED", invalidateCaches)
+Events.RegisterEvent("ClassInfo", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED", invalidateCaches)
+Events.RegisterEvent("ClassInfo", "UPDATE_SHAPESHIFT_FORMS", invalidateStances)
 
 function ClassInfo.scanSpellBook(includeSubName)
     if not includeSubName and spellBookCache then return spellBookCache end
@@ -132,7 +190,14 @@ function ClassInfo.scanSpellBook(includeSubName)
                             local icon = Safe.field(info, "iconID")
                             local rank = includeSubName and Safe.text(Safe.field(info, "subName")) or ""
                             if name ~= "" then
-                                result[#result + 1] = {id = id, name = name, rank = rank, icon = icon}
+                                result[#result + 1] = {
+                                    id = id,
+                                    name = name,
+                                    nameLower = name:lower(),
+                                    idStr = tostring(id),
+                                    rank = rank,
+                                    icon = icon,
+                                }
                                 seen[id] = true
                             end
                         end

@@ -146,8 +146,10 @@ local function ensureNativeSlot(tile, id, auraIDs)
             candidateFilters = {includeSpellIDs = auraIDs},
             initializeFrame = function(frame)
                 frame:SetAllPoints(host)
+                frame:EnableMouse(true)
                 if type(frame.SetMouseClickEnabled) == "function" then frame:SetMouseClickEnabled(false) end
-                if type(frame.EnableMouseMotion) == "function" then frame:EnableMouseMotion(false) end
+                if type(frame.EnableMouseMotion) == "function" then frame:EnableMouseMotion(true) end
+                if type(frame.SetHideTooltipInCombat) == "function" then frame:SetHideTooltipInCombat(false) end
                 local bg = frame:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
                 bg:SetColorTexture(0.06, 0.05, 0.04, 1)
@@ -271,18 +273,29 @@ local function getConfiguredDebuffIDs()
     return {}
 end
 
-local function applyDebuffTileSkin(tile, flatSkin)
+local function applyDebuffTileSkin(tile, styleOrFlat)
     if not tile then return end
-    tile.flatSkin = flatSkin == true
+    local style = type(styleOrFlat) == "table" and styleOrFlat or nil
+    local flatSkin = style and (style.flat == true) or (styleOrFlat == true)
+    tile.flatSkin = flatSkin
+    tile.buttonStyleID = style and style.id or nil
+    local frameTex = (style and style.frame) or (MEDIA .. "SlotFrame.tga")
     if tile.flatBorder and tile.flatInner then
-        tile.flatBorder:SetShown(tile.flatSkin)
-        tile.flatInner:SetShown(tile.flatSkin)
+        tile.flatBorder:SetShown(flatSkin)
+        tile.flatInner:SetShown(flatSkin)
     end
-    if tile.border then tile.border:SetShown(not tile.flatSkin) end
+    if tile.border then
+        tile.border:SetTexture(frameTex)
+        tile.border:SetShown(not flatSkin)
+    end
     if tile.nativeBorder and tile.nativeFlatBorder and tile.nativeFlatInner then
-        tile.nativeBorder:SetShown(not tile.flatSkin)
-        tile.nativeFlatBorder:SetShown(tile.flatSkin)
-        tile.nativeFlatInner:SetShown(tile.flatSkin)
+        tile.nativeBorder:SetTexture(frameTex)
+        if style and style.id ~= "bronze" then
+            tile.nativeBorder:SetVertexColor(1, 1, 1, 1)
+        end
+        tile.nativeBorder:SetShown(not flatSkin)
+        tile.nativeFlatBorder:SetShown(flatSkin)
+        tile.nativeFlatInner:SetShown(flatSkin)
     end
 end
 
@@ -346,7 +359,7 @@ function TigerHUD.refreshTargetDebuffZone()
         containerFrame:SetScale(1)
         containerFrame:SetSize(spec.width, spec.maxSize)
         containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x, spec.y)
-        local flatSkin = spec.flatSkin == true
+        local tileStyle = spec.buttonStyle or (spec.flatSkin == true)
 
         for i = 1, MAX_DEBUFFS do
             local tile = containerFrame.tiles[i]
@@ -360,7 +373,7 @@ function TigerHUD.refreshTargetDebuffZone()
                 tile.spellID = id
                 tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
                 local native = ensureNativeSlot(tile, id, auraIDs)
-                applyDebuffTileSkin(tile, flatSkin)
+                applyDebuffTileSkin(tile, tileStyle)
                 if native then
                     tile.nativeHost:Show()
                     clearFallbackTime(tile)
@@ -405,7 +418,11 @@ function TigerHUD.refreshTargetDebuffZone()
             if state == true then
                 tile.icon:SetDesaturated(false)
                 tile.icon:SetAlpha(1)
-                setDebuffTileAccent(tile, 0.95, 0.84, 0.56, 1)
+                if tile.buttonStyleID and tile.buttonStyleID ~= "bronze" and not tile.flatSkin then
+                    setDebuffTileAccent(tile, 1, 1, 1, 1)
+                else
+                    setDebuffTileAccent(tile, 0.95, 0.84, 0.56, 1)
+                end
                 local stacks = Safe.field(aura, "applications")
                 tile.status:SetText(Safe.finite(stacks) and stacks >= 1 and tostring(stacks) or "")
                 tile.status:SetTextColor(1, 0.95, 0.72)
@@ -450,7 +467,22 @@ function TigerHUD.attachTargetDebuffZone(hud)
     for i = 1, MAX_DEBUFFS do
         local tile = CreateFrame("Frame", nil, f)
         tile:SetSize(MAX_SIZE, MAX_SIZE)
-        tile:EnableMouse(false)
+        tile:EnableMouse(true)
+        if type(tile.SetMouseClickEnabled) == "function" then tile:SetMouseClickEnabled(false) end
+        tile:SetScript("OnEnter", function(self)
+            if not GameTooltip or not self.spellID or f:GetAlpha() <= 0 then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            if type(GameTooltip.SetSpellByID) == "function" and pcall(GameTooltip.SetSpellByID, GameTooltip, self.spellID) then
+                GameTooltip:Show()
+            else
+                GameTooltip:Hide()
+            end
+        end)
+        tile:SetScript("OnLeave", function(self)
+            if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
+                GameTooltip:Hide()
+            end
+        end)
         local bg = tile:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         bg:SetColorTexture(0.08, 0.06, 0.05, 0.85)
@@ -492,16 +524,6 @@ function TigerHUD.attachTargetDebuffZone(hud)
 
     containerFrame = f
     hud.zone2 = f
-    local syncElapsed = 0
-    f:SetScript("OnUpdate", function(_, dt)
-        if f:GetAlpha() <= 0 or (f.activeCount or 0) <= 0 then return end
-        syncElapsed = syncElapsed + (dt or 0)
-        if syncElapsed < 0.2 then return end
-        syncElapsed = 0
-        for i = 1, f.activeCount do
-            syncMissingLabel(f.tiles[i])
-        end
-    end)
     if type(hud.HookScript) == "function" then
         pcall(hud.HookScript, hud, "OnShow", refreshVisibilityOnly)
         pcall(hud.HookScript, hud, "OnHide", refreshVisibilityOnly)
@@ -514,11 +536,18 @@ function TigerHUD.getTargetDebuffZoneFrame()
     return containerFrame
 end
 
+local function syncAllMissingLabels()
+    if not containerFrame or not containerFrame.tiles then return end
+    local n = containerFrame.activeCount or 0
+    for i = 1, n do syncMissingLabel(containerFrame.tiles[i]) end
+end
+
 local function onEvent(event, unit)
     if not containerFrame then return end
     if event == "PLAYER_TARGET_CHANGED" or event == "UNIT_FACTION" or event == "UNIT_FLAGS" then
         refreshVisibilityOnly()
         if not Safe.inCombat() then TigerHUD.refreshTargetDebuffZone() end
+        syncAllMissingLabels()
     elseif event == "UNIT_AURA" then
         if Safe.readable(unit) and unit == "target" then
             if not Safe.inCombat() then
@@ -526,6 +555,7 @@ local function onEvent(event, unit)
             else
                 refreshVisibilityOnly()
             end
+            syncAllMissingLabels()
         end
     elseif event == "PLAYER_REGEN_ENABLED" or event == "SPELLS_CHANGED"
         or event == "PLAYER_ENTERING_WORLD" or event == "TRAIT_CONFIG_UPDATED"
@@ -535,11 +565,13 @@ local function onEvent(event, unit)
 end
 
 for _, ev in ipairs({
-    "PLAYER_TARGET_CHANGED", "PLAYER_ENTERING_WORLD", "UNIT_AURA",
-    "UNIT_FACTION", "UNIT_FLAGS", "PLAYER_REGEN_ENABLED", "SPELLS_CHANGED",
+    "PLAYER_TARGET_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "SPELLS_CHANGED",
     "TRAIT_CONFIG_UPDATED", "ACTIVE_COMBAT_CONFIG_CHANGED", "PLAYER_TALENT_UPDATE",
 }) do
     Events.RegisterEvent("TargetDebuffZone", ev, onEvent)
+end
+for _, uev in ipairs({"UNIT_AURA", "UNIT_FACTION", "UNIT_FLAGS"}) do
+    Events.RegisterUnitEvent("TargetDebuffZone", uev, "target", onEvent)
 end
 
 Events.On("TargetDebuffZone", "SETTINGS_CHANGED", function(section)
@@ -553,7 +585,7 @@ end)
 
 TigerHUD.Module.Register("hud.targetDebuffs", {
     domain = "hud",
-    title = "目标必备减益区（2区）",
+    title = "目标减益监控",
     isEnabled = isEnabled,
 })
 

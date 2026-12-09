@@ -60,6 +60,79 @@ TigerHUD.Theme = Theme
 Theme.PRESETS = PRESETS
 Theme.ORDER = {"foreverBronze", "tigerObsidian", "classicSteel"}
 
+local MEDIA = (TigerHUD.Media and TigerHUD.Media.BRONZE_DIR) or "Interface\\AddOns\\TigerHUD\\Media\\Bronze\\"
+
+local BUTTON_STYLES = {
+    bronze = {
+        id          = "bronze",
+        name        = "铜金经典",
+        flat        = false,
+        frame       = MEDIA .. "SlotFrame.tga",
+        empty       = MEDIA .. "SlotEmpty.tga",
+        inset       = 3,
+        texCoord    = {0.06, 0.94, 0.06, 0.94},
+        rimColor    = {1, 1, 1, 1},
+        hotkeyColor = {0.95, 0.90, 0.78, 1},
+    },
+    diablo = {
+        id          = "diablo",
+        name        = "暗黑哥特",
+        flat        = false,
+        frame       = MEDIA .. "SlotDiablo.tga",
+        empty       = MEDIA .. "SlotDarkEmpty.tga",
+        inset       = 3,
+        texCoord    = {0.08, 0.92, 0.08, 0.92},
+        rimColor    = {1, 1, 1, 1},
+        hotkeyColor = {0.94, 0.85, 0.68, 1},
+    },
+    diabloBlood = {
+        id          = "diabloBlood",
+        name        = "暗黑血狱",
+        flat        = false,
+        frame       = MEDIA .. "SlotDiabloBlood.tga",
+        empty       = MEDIA .. "SlotDarkEmpty.tga",
+        inset       = 3,
+        texCoord    = {0.08, 0.92, 0.08, 0.92},
+        rimColor    = {1, 1, 1, 1},
+        hotkeyColor = {0.98, 0.80, 0.72, 1},
+    },
+    steel = {
+        id          = "steel",
+        name        = "寒铁雕纹",
+        flat        = false,
+        frame       = MEDIA .. "SlotSteel.tga",
+        empty       = MEDIA .. "SlotDarkEmpty.tga",
+        inset       = 3,
+        texCoord    = {0.08, 0.92, 0.08, 0.92},
+        rimColor    = {1, 1, 1, 1},
+        hotkeyColor = {0.88, 0.94, 1.00, 1},
+    },
+    flat = {
+        id          = "flat",
+        name        = "极简黑边",
+        flat        = true,
+        frame       = nil,
+        empty       = nil,
+        inset       = 2,
+        texCoord    = {0.08, 0.92, 0.08, 0.92},
+        rimColor    = {0.36, 0.28, 0.16, 0.72},
+        hotkeyColor = {0.96, 0.96, 0.96, 1},
+    },
+}
+
+Theme.BUTTON_STYLES = BUTTON_STYLES
+Theme.BUTTON_STYLE_ORDER = {"bronze", "diablo", "diabloBlood", "steel", "flat"}
+
+function Theme.ResolveButtonStyle(styleID, hudMode)
+    if type(styleID) == "string" and BUTTON_STYLES[styleID] then
+        return BUTTON_STYLES[styleID]
+    end
+    if hudMode == "monitorOnly" then
+        return BUTTON_STYLES.flat
+    end
+    return BUTTON_STYLES.bronze
+end
+
 local activeID = "foreverBronze"
 
 local function syncTopFields(preset)

@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: |cffffd100TigerHUD|r
-## Notes: 《魔兽世界：无限》零冲突双形态六区战斗 HUD 与 WoWSims 27 专精内置循环插件：支持「完整铜金血球」与「露露/WA 极简纯监控」双形态，兼容 ElvUI / NDui / Cell / Plater / Bartender4 / Dominos 与暴雪原生界面。
+## Notes: 《魔兽世界：无限》零冲突多形态战斗 HUD 与 WoWSims 27 专精内置循环插件：支持「完整界面」「极简监控」「仅技能提示」模式及多套暗黑/铜金/寒铁按钮风格，兼容 ElvUI / NDui / Cell / Plater / Bartender4 / Dominos 与暴雪原生界面。
 ## Author: Tigerio
 ## Version: 1.0.0
 ## SavedVariables: TigerHUDAccountDB

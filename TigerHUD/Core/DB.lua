@@ -14,6 +14,9 @@ local ACCOUNT_SCHEMA = 1
 local CHAR_SCHEMA = 1
 local DEFAULT_PROFILE = "Default"
 local initialized = false
+local ensuredWithGUID = false
+local cachedADB, cachedCDB
+local cachedProfileName, cachedProfile, cachedHUD, cachedHUDMode
 
 local function copyTable(src)
     if type(src) ~= "table" then return src end
@@ -65,15 +68,23 @@ function DB.DefaultProfile()
             swingTimeFormat = "decimal", -- "decimal" | "plain" | "total"
             swingTimeSize = 13,          -- 10..20
             zoneAlign = "towardCenter",  -- "towardCenter" | "outward" | "center"
+            buttonStyle = "auto",        -- "auto" | "bronze" | "diablo" | "diabloBlood" | "steel" | "flat"
             zoneAutoFilterLearned = true,
+            zone1Enabled = true,
             zone2Enabled = true,
+            zone3Enabled = true,
+            zone4Enabled = true,
+            zone5Enabled = true,
+            zone6Enabled = true,
             rotationEnabled = true,
             rotationMode = "auto",       -- "auto" | "st" | "aoe"
             rotationSource = "auto",     -- "auto" | "tigerhud"
             rotationGlowStyle = "gold",  -- "gold" | "cyan" | "crimson"
             rotationOnlyOnHUD = true,
             rotationShowBadge = false,
+            rotationShowNextPreview = true,
             rotationPreCombat = true,
+            rotationSmartTactics = true, -- Open-world/non-raid interrupts, defensives, self-heals & panic CC (OFF in raids)
             minimapButton = true,
         },
     }
@@ -86,7 +97,7 @@ function DB.DefaultChar()
 end
 
 local function normalizeMode(mode)
-    if mode == "fullBronze" or mode == "monitorOnly" or mode == "off" then
+    if mode == "fullBronze" or mode == "monitorOnly" or mode == "rotationOnly" or mode == "off" then
         return mode
     end
     if mode == "bronzeCombat" then return "fullBronze" end
@@ -96,7 +107,28 @@ local function normalizeMode(mode)
     return "fullBronze"
 end
 
-function DB.Ensure()
+local function refreshProfileCache(adb, cdb)
+    cachedADB = adb
+    cachedCDB = cdb
+    local guid = Safe.playerGUID()
+    local name = guid and adb.profileKeys[guid]
+    if type(name) ~= "string" or type(adb.profiles[name]) ~= "table" then
+        name = DEFAULT_PROFILE
+    end
+    cachedProfileName = name
+    cachedProfile = adb.profiles[name]
+    cachedHUD = cachedProfile and cachedProfile.hud or nil
+    cachedHUDMode = cachedHUD and normalizeMode(cachedHUD.mode) or "fullBronze"
+end
+
+function DB.Ensure(force)
+    if initialized and not force
+        and cachedADB == TigerHUDAccountDB and cachedCDB == TigerHUDDB
+        and cachedProfile ~= nil then
+        if ensuredWithGUID or not Safe.playerGUID() then
+            return cachedADB, cachedCDB
+        end
+    end
     if type(TigerHUDAccountDB) ~= "table" then TigerHUDAccountDB = {} end
     if type(TigerHUDDB) ~= "table" then TigerHUDDB = {} end
     local adb = TigerHUDAccountDB
@@ -111,8 +143,9 @@ function DB.Ensure()
         adb.profiles[DEFAULT_PROFILE] = DB.DefaultProfile()
     end
 
+    local defaultProto = DB.DefaultProfile()
     for name, profile in pairs(adb.profiles) do
-        adb.profiles[name] = mergeDefaults(profile, DB.DefaultProfile())
+        adb.profiles[name] = mergeDefaults(profile, defaultProto)
         local hudCfg = adb.profiles[name].hud
         if hudCfg.mode == "auto" or hudCfg.mode == "bronzeCombat" then
             hudCfg.mode = normalizeMode(hudCfg.mode)
@@ -130,6 +163,7 @@ function DB.Ensure()
         if type(chosen) ~= "string" or not adb.profiles[chosen] then
             adb.profileKeys[guid] = DEFAULT_PROFILE
         end
+        ensuredWithGUID = true
     end
     adb.schemaVersion = ACCOUNT_SCHEMA
 
@@ -137,6 +171,7 @@ function DB.Ensure()
     cdb.schemaVersion = CHAR_SCHEMA
 
     initialized = true
+    refreshProfileCache(adb, cdb)
     return adb, cdb
 end
 
@@ -151,18 +186,29 @@ function DB.GetChar()
 end
 
 function DB.GetActiveProfileName()
-    local adb = DB.Ensure()
-    local guid = Safe.playerGUID()
-    local name = guid and adb.profileKeys[guid]
-    if type(name) == "string" and adb.profiles[name] then return name end
-    return DEFAULT_PROFILE
+    if initialized and cachedADB == TigerHUDAccountDB and cachedProfileName and (ensuredWithGUID or not Safe.playerGUID()) then
+        return cachedProfileName
+    end
+    DB.Ensure()
+    return cachedProfileName or DEFAULT_PROFILE
 end
 
 function DB.GetProfile(name)
+    if name == nil and initialized and cachedADB == TigerHUDAccountDB and cachedProfile and (ensuredWithGUID or not Safe.playerGUID()) then
+        return cachedProfile, cachedProfileName
+    end
     local adb = DB.Ensure()
-    local target = name or DB.GetActiveProfileName()
+    local target = name or cachedProfileName or DEFAULT_PROFILE
     if type(adb.profiles[target]) ~= "table" then target = DEFAULT_PROFILE end
     return adb.profiles[target], target
+end
+
+function DB.HUD()
+    if initialized and cachedADB == TigerHUDAccountDB and cachedHUD and (ensuredWithGUID or not Safe.playerGUID()) then
+        return cachedHUD
+    end
+    DB.Ensure()
+    return cachedHUD
 end
 
 function DB.ListProfiles()
@@ -178,11 +224,17 @@ function DB.ListProfiles()
 end
 
 function DB.Get(section, key, fallback)
-    local profile = DB.GetProfile()
+    local profile = cachedProfile
+    if not profile or cachedADB ~= TigerHUDAccountDB or (not ensuredWithGUID and Safe.playerGUID()) then
+        profile = DB.GetProfile()
+    end
     if section == nil then return profile end
     local bucket = profile[section]
     if key == nil then return bucket end
-    if type(bucket) == "table" and bucket[key] ~= nil then return bucket[key] end
+    if type(bucket) == "table" then
+        local v = bucket[key]
+        if v ~= nil then return v end
+    end
     return fallback
 end
 
@@ -207,10 +259,20 @@ function DB.Set(section, key, value)
     local profile = DB.GetProfile()
     if key == nil then
         profile[section] = value
+        if section == "hud" then
+            cachedHUD = type(value) == "table" and value or nil
+            cachedHUDMode = cachedHUD and normalizeMode(cachedHUD.mode) or "fullBronze"
+        end
     else
-        if type(profile[section]) ~= "table" then profile[section] = {} end
+        if type(profile[section]) ~= "table" then
+            profile[section] = {}
+            if section == "hud" then cachedHUD = profile[section] end
+        end
         if section == "hud" then value = clampHudSetting(key, value) end
         profile[section][key] = value
+        if section == "hud" and key == "mode" then
+            cachedHUDMode = normalizeMode(value)
+        end
     end
     if initialized then
         Events.Emit("SETTINGS_CHANGED", section, key, value)
@@ -219,17 +281,24 @@ function DB.Set(section, key, value)
 end
 
 function DB.GetHUDMode()
+    if initialized and cachedADB == TigerHUDAccountDB and cachedHUDMode and (ensuredWithGUID or not Safe.playerGUID()) then
+        return cachedHUDMode
+    end
     local mode = DB.Get("hud", "mode", "fullBronze")
-    return normalizeMode(mode)
+    cachedHUDMode = normalizeMode(mode)
+    return cachedHUDMode
 end
 
 function DB.SetHUDMode(mode)
-    if mode ~= "fullBronze" and mode ~= "monitorOnly" and mode ~= "off" then
+    if mode ~= "fullBronze" and mode ~= "monitorOnly" and mode ~= "rotationOnly" and mode ~= "off" then
         return false, "无效的 HUD 形态"
     end
     if Safe.inCombat() then
         Events.RunOutOfCombat("DB.SetHUDMode", function() DB.SetHUDMode(mode) end)
         return false, "战斗中无法切换 HUD 形态，已加入脱战队列"
+    end
+    if mode == "rotationOnly" and DB.Get("hud", "rotationEnabled", true) == false then
+        DB.Set("hud", "rotationEnabled", true)
     end
     DB.Set("hud", "mode", mode)
     if type(TigerHUD.applyHUDMode) == "function" then
@@ -243,7 +312,9 @@ function DB.ApplyProfileToModules()
         Events.RunOutOfCombat("DB.ApplyProfileToModules", DB.ApplyProfileToModules)
         return false, "战斗中已加入脱战队列"
     end
-    local profile = DB.GetProfile()
+    local adb, cdb = DB.Ensure(true)
+    refreshProfileCache(adb, cdb)
+    local profile = cachedProfile
     if Theme and type(profile.theme) == "string" then
         Theme.Set(profile.theme)
     end
@@ -368,6 +439,14 @@ function DB.ExportHUDString()
             end
         end
     end
+    local zeMask = table.concat({
+        hudCfg.zone1Enabled ~= false and "1" or "0",
+        hudCfg.zone2Enabled ~= false and "1" or "0",
+        hudCfg.zone3Enabled ~= false and "1" or "0",
+        hudCfg.zone4Enabled ~= false and "1" or "0",
+        hudCfg.zone5Enabled ~= false and "1" or "0",
+        hudCfg.zone6Enabled ~= false and "1" or "0",
+    })
     local fields = {
         "m=" .. tostring(DB.GetHUDMode()),
         "s=" .. string.format("%.2f", hudCfg.scale or 1.0),
@@ -378,6 +457,8 @@ function DB.ExportHUDString()
         "c=" .. (hudCfg.clickThrough and "1" or "0"),
         "r=" .. tostring(hudCfg.rotationMode or "auto"),
         "g=" .. tostring(hudCfg.rotationGlowStyle or "gold"),
+        "bs=" .. tostring(hudCfg.buttonStyle or "auto"),
+        "ze=" .. zeMask,
         "z1=" .. joinIDs(zones.zone1),
         "z1k=" .. table.concat(z1Kinds, ","),
         "z2=" .. joinIDs(zones.zone2),
@@ -409,7 +490,10 @@ function DB.ImportHUDString(encoded)
 
     local profile = DB.GetProfile()
     local hudCfg = profile.hud
-    if kv.m == "fullBronze" or kv.m == "monitorOnly" or kv.m == "off" then hudCfg.mode = kv.m end
+    if kv.m == "fullBronze" or kv.m == "monitorOnly" or kv.m == "rotationOnly" or kv.m == "off" then
+        hudCfg.mode = kv.m
+        cachedHUDMode = kv.m
+    end
     local sc = tonumber(kv.s)
     if Safe.finite(sc) then hudCfg.scale = math.max(0.70, math.min(1.40, sc)) end
     local mw = tonumber(kv.w)
@@ -421,6 +505,17 @@ function DB.ImportHUDString(encoded)
     if kv.c == "1" or kv.c == "0" then hudCfg.clickThrough = (kv.c == "1") end
     if kv.r == "auto" or kv.r == "st" or kv.r == "aoe" then hudCfg.rotationMode = kv.r end
     if kv.g == "gold" or kv.g == "cyan" or kv.g == "crimson" then hudCfg.rotationGlowStyle = kv.g end
+    if kv.bs == "auto" or kv.bs == "bronze" or kv.bs == "diablo" or kv.bs == "diabloBlood" or kv.bs == "steel" or kv.bs == "flat" then
+        hudCfg.buttonStyle = kv.bs
+    end
+    if type(kv.ze) == "string" and #kv.ze == 6 then
+        for zi = 1, 6 do
+            local ch = kv.ze:sub(zi, zi)
+            if ch == "0" or ch == "1" then
+                hudCfg["zone" .. zi .. "Enabled"] = (ch == "1")
+            end
+        end
+    end
 
     -- Apply imported 6-zone spell lists into active spec & BuffMonitor
     local z1 = parseIDs(kv.z1, 8)
@@ -448,5 +543,5 @@ function DB.ImportHUDString(encoded)
     end
 
     DB.ApplyProfileToModules()
-    return true, "已导入 TigerHUD 配置串并刷新六区布局。"
+    return true, "已导入配置串并刷新技能栏。"
 end

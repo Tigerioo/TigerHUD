@@ -52,17 +52,36 @@ function toolbox.attachHUDTargetState(hud)
         return false, "目标信息接口不可用"
     end
     local events = CreateFrame("Frame")
-    for _, event in ipairs({"PLAYER_TARGET_CHANGED", "PLAYER_ENTERING_WORLD", "UNIT_NAME_UPDATE", "UNIT_LEVEL"}) do
-        local ok, result = pcall(events.RegisterEvent, events, event)
+    local canUnitEvent = type(events.RegisterUnitEvent) == "function"
+    local function regEvent(ev, u1, u2)
+        if u1 and canUnitEvent then
+            return pcall(events.RegisterUnitEvent, events, ev, u1, u2)
+        end
+        return pcall(events.RegisterEvent, events, ev)
+    end
+    for _, spec in ipairs({
+        {"PLAYER_TARGET_CHANGED"},
+        {"PLAYER_ENTERING_WORLD"},
+        {"UNIT_NAME_UPDATE", "target"},
+        {"UNIT_LEVEL", "target"},
+    }) do
+        local ok, result = regEvent(spec[1], spec[2], spec[3])
         if not ok or result == false then
             if type(events.UnregisterAllEvents) == "function" then pcall(events.UnregisterAllEvents, events) end
             return false, "目标信息事件不可用"
         end
     end
     local auraEventsAvailable = false
-    for _, event in ipairs({"UNIT_CLASSIFICATION_CHANGED", "UNIT_FACTION", "UNIT_FLAGS", "UNIT_CONNECTION", "UNIT_AURA", "PLAYER_REGEN_ENABLED"}) do
-        local ok, result = pcall(events.RegisterEvent, events, event)
-        if event == "UNIT_AURA" then auraEventsAvailable = ok and result ~= false end
+    for _, spec in ipairs({
+        {"UNIT_CLASSIFICATION_CHANGED", "target"},
+        {"UNIT_FACTION", "target"},
+        {"UNIT_FLAGS", "target"},
+        {"UNIT_CONNECTION", "target"},
+        {"UNIT_AURA", "target", "player"},
+        {"PLAYER_REGEN_ENABLED"},
+    }) do
+        local ok, result = regEvent(spec[1], spec[2], spec[3])
+        if spec[1] == "UNIT_AURA" then auraEventsAvailable = ok and result ~= false end
     end
     local state = CreateFrame("Frame", nil, hud.fullExtrasLayer or hud)
     state:SetAllPoints(hud)
@@ -103,26 +122,43 @@ function toolbox.attachHUDTargetState(hud)
         local sz = (unit == "player") and DEBUFF_SIZE or TARGET_DEBUFF_SIZE
         local sp = (unit == "player") and DEBUFF_SPACING or TARGET_DEBUFF_SPACING
         for i = 1, DEBUFF_COUNT do
-            local border = state:CreateTexture(nil, "OVERLAY")
-            border:SetSize(sz, sz)
+            local slot = CreateFrame("Frame", nil, state)
+            slot:SetSize(sz, sz)
             if unit == "player" then
                 local offset = 8 + (i - 1) * (sz + sp)
-                border:SetPoint("TOPRIGHT", hud.player, "TOPLEFT", -offset, DEBUFF_TOP_OFFSET)
+                slot:SetPoint("TOPRIGHT", hud.player, "TOPLEFT", -offset, DEBUFF_TOP_OFFSET)
             else
                 -- Right wing, tucked directly below compact ToT (core debuffs live in Zone 2 above Zone 4).
                 local offset = 8 + (i - 1) * (sz + sp)
-                border:SetPoint("TOPLEFT", targetPanel, "RIGHT", offset, -17)
+                slot:SetPoint("TOPLEFT", targetPanel, "RIGHT", offset, -17)
             end
-            border:SetTexture(MEDIA .. "SlotFrame.tga")
-            local image = state:CreateTexture(nil, "ARTWORK")
-            image:SetPoint("TOPLEFT", border, "TOPLEFT", 3, -3)
-            image:SetPoint("BOTTOMRIGHT", border, "BOTTOMRIGHT", -3, 3)
+            slot:EnableMouse(true)
+            if type(slot.SetMouseClickEnabled) == "function" then slot:SetMouseClickEnabled(false) end
+            slot.unit = unit
+            local image = slot:CreateTexture(nil, "ARTWORK")
+            image:SetPoint("TOPLEFT", 3, -3)
+            image:SetPoint("BOTTOMRIGHT", -3, 3)
             if type(image.SetTexCoord) == "function" then image:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
-            local cooldown = createAuraCooldown(state, image)
-            image:Hide()
-            border:Hide()
-            cooldown:Hide()
-            debuffs[unit][i] = {image = image, border = border, cooldown = cooldown}
+            local border = slot:CreateTexture(nil, "OVERLAY")
+            border:SetAllPoints(slot)
+            border:SetTexture(MEDIA .. "SlotFrame.tga")
+            border:SetVertexColor(0.95, 0.36, 0.28, 1)
+            local cooldown = createAuraCooldown(slot, image)
+            slot:SetScript("OnEnter", function(self)
+                if not GameTooltip or not self.auraIndex then return end
+                GameTooltip:SetOwner(self, self.unit == "player" and "ANCHOR_LEFT" or "ANCHOR_RIGHT")
+                local method = GameTooltip.SetUnitDebuff or GameTooltip.SetUnitAura
+                if type(method) == "function" and pcall(method, GameTooltip, self.unit, self.auraIndex, "HARMFUL") then
+                    GameTooltip:Show()
+                else GameTooltip:Hide() end
+            end)
+            slot:SetScript("OnLeave", function(self)
+                if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
+                    GameTooltip:Hide()
+                end
+            end)
+            slot:Hide()
+            debuffs[unit][i] = {frame = slot, image = image, border = border, cooldown = cooldown}
         end
     end
     state.debuffs = debuffs
@@ -157,7 +193,10 @@ function toolbox.attachHUDTargetState(hud)
                 layout = {elementWidth = TARGET_DEBUFF_SIZE, elementHeight = TARGET_DEBUFF_SIZE, elementSpacing = TARGET_DEBUFF_SPACING},
                 initializeFrame = function(button)
                     button:SetSize(TARGET_DEBUFF_SIZE, TARGET_DEBUFF_SIZE)
-                    button:EnableMouse(false)
+                    button:EnableMouse(true)
+                    if type(button.SetMouseClickEnabled) == "function" then button:SetMouseClickEnabled(false) end
+                    if type(button.EnableMouseMotion) == "function" then button:EnableMouseMotion(true) end
+                    if type(button.SetHideTooltipInCombat) == "function" then button:SetHideTooltipInCombat(false) end
                     local image = button:CreateTexture(nil, "ARTWORK")
                     image:SetPoint("TOPLEFT", button, "TOPLEFT", 2, -2)
                     image:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -2, 2)
@@ -184,7 +223,9 @@ function toolbox.attachHUDTargetState(hud)
         if ok then
             targetAuraContainer = container
             for _, icon in ipairs(debuffs.target) do
-                icon.image:Hide(); icon.border:Hide(); clearAuraCooldown(icon.cooldown); icon.cooldown:Hide()
+                icon.frame.auraIndex = nil
+                icon.frame:Hide()
+                clearAuraCooldown(icon.cooldown)
             end
             holder:Show()
         end
@@ -241,7 +282,12 @@ function toolbox.attachHUDTargetState(hud)
     local function updateDebuffs(unit)
         local slots = debuffs[unit]
         for _, icon in ipairs(slots) do
-            icon.image:Hide(); icon.border:Hide(); clearAuraCooldown(icon.cooldown); icon.cooldown:Hide()
+            if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(icon.frame)) then
+                GameTooltip:Hide()
+            end
+            icon.frame.auraIndex = nil
+            icon.frame:Hide()
+            clearAuraCooldown(icon.cooldown)
         end
         if unit == "target" and targetAuraContainer then return end
         local exists = call(UnitExists, unit)
@@ -253,10 +299,10 @@ function toolbox.attachHUDTargetState(hud)
             local texture = field(aura, "icon")
             if (type(texture) == "number" and texture > 0) or (type(texture) == "string" and texture ~= "") then
                 slots[index].image:SetTexture(texture)
-                slots[index].image:Show()
-                slots[index].border:Show()
+                slots[index].frame.auraIndex = index
                 updateAuraCooldown(slots[index].cooldown, unit, aura)
                 slots[index].cooldown:Show()
+                slots[index].frame:Show()
             end
         end
     end

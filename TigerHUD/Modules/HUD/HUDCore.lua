@@ -1,4 +1,4 @@
--- Dual-Form Combat HUD 3-way orchestrator ("fullBronze" | "monitorOnly" | "off").
+-- Multi-Form Combat HUD 4-way orchestrator ("fullBronze" | "monitorOnly" | "rotationOnly" | "off").
 local _, TigerHUD = ...
 local Safe = TigerHUD.Safe
 local Events = TigerHUD.Events
@@ -17,7 +17,9 @@ function TigerHUD.applyHUDMode(mode)
         local st = type(TigerHUD.getHUDState) == "function" and TigerHUD.getHUDState() or nil
         if st and st.enabled and _G.TigerHUDFrame and _G.TigerHUDFrame:IsShown() then
             if type(TigerHUD.setHUDLayoutMode) == "function" then
-                return TigerHUD.setHUDLayoutMode(mode)
+                local ok, reason = TigerHUD.setHUDLayoutMode(mode)
+                if TigerHUD.RotationAdvisor then pcall(TigerHUD.RotationAdvisor.RefreshControls) end
+                return ok, reason
             end
         else
             if type(TigerHUD.setHUDEnabled) == "function" then
@@ -31,6 +33,12 @@ function TigerHUD.applyHUDMode(mode)
         end
     else
         if type(TigerHUD.setHUDEnabled) == "function" then pcall(TigerHUD.setHUDEnabled, false) end
+    end
+    if type(TigerHUD.refreshBuffMonitorLayout) == "function" then
+        pcall(TigerHUD.refreshBuffMonitorLayout)
+    end
+    if TigerHUD.RotationAdvisor and type(TigerHUD.RotationAdvisor.RefreshControls) == "function" then
+        pcall(TigerHUD.RotationAdvisor.RefreshControls)
     end
     return true
 end

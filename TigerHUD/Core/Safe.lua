@@ -5,10 +5,34 @@ local _, TigerHUD = ...
 local Safe = {}
 TigerHUD.Safe = Safe
 
+local type = type
+local pcall = pcall
+local tostring = tostring
+local math_floor = math.floor
+local math_huge = math.huge
+
+-- Reusable zero-allocation pcall helpers (eliminate per-call inline closures!)
+local function indexField(t, k) return t[k] end
+local function callIsForbidden(obj)
+    local fn = obj.IsForbidden
+    if type(fn) == "function" then return fn(obj) end
+    return false
+end
+
+local cachedPlayerGUID
+local cachedClassToken, cachedClassLocalized
+local cachedPlayerKey
+
+function Safe.invalidateIdentity()
+    cachedPlayerGUID = nil
+    cachedClassToken, cachedClassLocalized = nil, nil
+    cachedPlayerKey = nil
+end
+
 function Safe.readable(value)
-    if type(issecretvalue) ~= "function" then return true end
-    local ok, secret = pcall(issecretvalue, value)
-    return ok and not secret
+    local fn = issecretvalue
+    if type(fn) ~= "function" then return true end
+    return not fn(value)
 end
 
 function Safe.call(fn, ...)
@@ -32,37 +56,43 @@ end
 
 function Safe.tableOK(value)
     if not Safe.readable(value) or type(value) ~= "table" then return false end
-    if type(canaccesstable) ~= "function" then return true end
-    local ok, allowed = pcall(canaccesstable, value)
-    return ok and Safe.readable(allowed) and allowed == true
+    local fn = canaccesstable
+    if type(fn) ~= "function" then return true end
+    local allowed = fn(value)
+    return Safe.readable(allowed) and allowed == true
 end
 
 function Safe.field(value, key)
-    if not Safe.readable(value) or (type(value) ~= "table" and type(value) ~= "userdata") then return nil end
-    local ok, result = pcall(function() return value[key] end)
+    if not Safe.readable(value) then return nil end
+    local tv = type(value)
+    if tv ~= "table" and tv ~= "userdata" then return nil end
+    local ok, result = pcall(indexField, value, key)
     if ok and Safe.readable(result) then return result end
 end
 
 function Safe.fieldOK(value, key)
-    if not Safe.readable(value) or (type(value) ~= "table" and type(value) ~= "userdata") then return nil, false end
-    local ok, result = pcall(function() return value[key] end)
+    if not Safe.readable(value) then return nil, false end
+    local tv = type(value)
+    if tv ~= "table" and tv ~= "userdata" then return nil, false end
+    local ok, result = pcall(indexField, value, key)
     if ok and Safe.readable(result) then return result, true end
     return nil, false
 end
 
 function Safe.finite(value)
     return Safe.readable(value) and type(value) == "number" and value == value
-        and value > -math.huge and value < math.huge
+        and value > -math_huge and value < math_huge
 end
 
 function Safe.validID(id)
-    return Safe.finite(id) and id > 0 and id == math.floor(id)
+    return Safe.finite(id) and id > 0 and id == math_floor(id)
 end
 
 function Safe.inCombat()
-    if type(InCombatLockdown) ~= "function" then return true end
-    local ok, locked = pcall(InCombatLockdown)
-    if not ok or not Safe.readable(locked) then return true end
+    local fn = InCombatLockdown
+    if type(fn) ~= "function" then return true end
+    local locked = fn()
+    if not Safe.readable(locked) then return true end
     return locked ~= nil and locked ~= false
 end
 
@@ -75,41 +105,165 @@ end
 
 function Safe.safeObject(object)
     if not Safe.readable(object) or not object then return false end
-    local ok, forbidden = pcall(function()
-        if type(object.IsForbidden) == "function" then return object:IsForbidden() end
-        return false
-    end)
+    local ok, forbidden = pcall(callIsForbidden, object)
     return ok and Safe.readable(forbidden) and not forbidden
 end
 
 function Safe.isProtected(object)
     if not Safe.safeObject(object) then return true end
-    if type(object.IsProtected) ~= "function" then return false end
-    local ok, protected = pcall(object.IsProtected, object)
+    local fn = object.IsProtected
+    if type(fn) ~= "function" then return false end
+    local ok, protected = pcall(fn, object)
     if not ok or not Safe.readable(protected) then return true end
     return protected == true
 end
 
 function Safe.playerGUID()
+    if cachedPlayerGUID then return cachedPlayerGUID end
     local guid = Safe.call(UnitGUID, "player")
-    if type(guid) == "string" and guid:match("^Player%-") then return guid end
+    if type(guid) == "string" and guid:match("^Player%-") then
+        cachedPlayerGUID = guid
+        return guid
+    end
 end
 
 function Safe.playerClass()
-    if type(UnitClass) ~= "function" then return nil, nil end
-    local ok, localized, token = pcall(UnitClass, "player")
+    if cachedClassToken then return cachedClassToken, cachedClassLocalized end
+    local fn = UnitClass
+    if type(fn) ~= "function" then return nil, nil end
+    local ok, localized, token = pcall(fn, "player")
     if ok and Safe.readable(token) and type(token) == "string" and token ~= "" then
-        return token, Safe.readable(localized) and localized or token
+        cachedClassToken = token
+        cachedClassLocalized = Safe.readable(localized) and localized or token
+        return cachedClassToken, cachedClassLocalized
     end
 end
 
 function Safe.playerKey()
+    if cachedPlayerKey then return cachedPlayerKey end
     local name = Safe.call(UnitName, "player")
     local realm = Safe.call(GetRealmName)
     if type(name) == "string" and name ~= "" then
-        if type(realm) == "string" and realm ~= "" then return name .. "-" .. realm end
-        return name
+        if type(realm) == "string" and realm ~= "" then
+            cachedPlayerKey = name .. "-" .. realm
+        else
+            cachedPlayerKey = name
+        end
+        return cachedPlayerKey
     end
+end
+
+-- === 16001 Secret-Safe Dirty-Checked Widget Helpers ===
+-- Eliminates redundant C++ widget mutations while transparently passing Secret Values through.
+function Safe.setShown(obj, show)
+    if not obj then return end
+    local want = show == true
+    local cur = obj._thShown
+    if cur == nil then
+        cur = obj.IsShown and (obj:IsShown() == true) or false
+    end
+    if cur == want then return end
+    obj._thShown = want
+    if want then obj:Show() else obj:Hide() end
+end
+
+function Safe.setText(fs, text)
+    if not fs then return end
+    if Safe.readable(text) then
+        local s = text == nil and "" or text
+        if fs._thText == s then return end
+        fs._thText = s
+        fs:SetText(s)
+    else
+        fs._thText = nil
+        fs:SetText(text)
+    end
+end
+
+function Safe.setVertexColor(tex, r, g, b, a)
+    if not tex then return end
+    local alpha = a == nil and 1 or a
+    if tex._thR == r and tex._thG == g and tex._thB == b and tex._thA == alpha then return end
+    tex._thR, tex._thG, tex._thB, tex._thA = r, g, b, alpha
+    if a == nil then tex:SetVertexColor(r, g, b) else tex:SetVertexColor(r, g, b, a) end
+end
+
+function Safe.setStatusBarColor(sb, r, g, b, a)
+    if not sb then return end
+    local alpha = a == nil and 1 or a
+    if sb._thSBR == r and sb._thSBG == g and sb._thSBB == b and sb._thSBA == alpha then return end
+    sb._thSBR, sb._thSBG, sb._thSBB, sb._thSBA = r, g, b, alpha
+    if a == nil then sb:SetStatusBarColor(r, g, b) else sb:SetStatusBarColor(r, g, b, a) end
+end
+
+function Safe.setTexture(tex, path)
+    if not tex then return end
+    if Safe.readable(path) then
+        if tex._thTex == path then return end
+        tex._thTex = path
+        tex:SetTexture(path)
+    else
+        tex._thTex = nil
+        tex:SetTexture(path)
+    end
+end
+
+function Safe.setMinMax(sb, mn, mx)
+    if not sb then return end
+    if Safe.readable(mn) and Safe.readable(mx) then
+        if sb._thMin == mn and sb._thMax == mx then return end
+        sb._thMin, sb._thMax = mn, mx
+        sb:SetMinMaxValues(mn, mx)
+    else
+        sb._thMin, sb._thMax = nil, nil
+        sb:SetMinMaxValues(mn, mx)
+    end
+end
+
+function Safe.setValue(sb, v)
+    if not sb then return end
+    if Safe.readable(v) then
+        if sb._thVal == v then return end
+        sb._thVal = v
+        sb:SetValue(v)
+    else
+        sb._thVal = nil
+        sb:SetValue(v)
+    end
+end
+
+function Safe.setAlpha(obj, a)
+    if not obj then return end
+    if Safe.readable(a) then
+        if obj._thAlpha == a then return end
+        obj._thAlpha = a
+        obj:SetAlpha(a)
+    else
+        obj._thAlpha = nil
+        obj:SetAlpha(a)
+    end
+end
+
+function Safe.setDesaturated(tex, flag)
+    if not tex or type(tex.SetDesaturated) ~= "function" then return end
+    local want = flag == true
+    if tex._thDesat == want then return end
+    tex._thDesat = want
+    tex:SetDesaturated(want)
+end
+
+function Safe.setHeight(obj, h)
+    if not obj or not Safe.finite(h) then return end
+    if obj._thH == h then return end
+    obj._thH = h
+    obj:SetHeight(h)
+end
+
+function Safe.setWidth(obj, w)
+    if not obj or not Safe.finite(w) then return end
+    if obj._thW == w then return end
+    obj._thW = w
+    obj:SetWidth(w)
 end
 
 function Safe.isAddonLoaded(name)
