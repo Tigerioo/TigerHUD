@@ -12,9 +12,7 @@ local function updateToTAuraRow(slots, filter)
     if not slots then return end
     for i = 1, #slots do
         local s = slots[i]
-        if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(s.frame)) then
-            GameTooltip:Hide()
-        end
+        Safe.hideTooltipIfOwned(s.frame)
         s.frame.auraIndex = nil
         s.frame:Hide()
     end
@@ -117,22 +115,11 @@ function toolbox.attachTargetOfTarget(hud)
     local hover = panel:CreateTexture(nil, "HIGHLIGHT")
     hover:SetAllPoints(bar)
     hover:SetColorTexture(1, 0.93, 0.72, 0.12)
-    panel:SetScript("OnEnter", function(self)
-        if not GameTooltip or call(UnitExists, "targettarget") ~= true then return end
-        if type(GameTooltip_SetDefaultAnchor) == "function" then
-            pcall(GameTooltip_SetDefaultAnchor, GameTooltip, self)
-        else
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        end
-        if type(GameTooltip.SetUnit) == "function" then
-            pcall(GameTooltip.SetUnit, GameTooltip, "targettarget")
-        end
-        GameTooltip:Show()
-    end)
+    panel:SetScript("OnEnter", Safe.wrapScript("ToT.OnEnter", function(self)
+        Safe.setUnitTooltip(self, "targettarget", "ANCHOR_RIGHT")
+    end))
     panel:SetScript("OnLeave", function(self)
-        if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
-            GameTooltip:Hide()
-        end
+        Safe.hideTooltipIfOwned(self)
     end)
 
     local function makeAuraRow(yOffset, filter, rB, gB, bB)
@@ -148,22 +135,11 @@ function toolbox.attachTargetOfTarget(hud)
             local icon = slot:CreateTexture(nil, "ARTWORK")
             icon:SetPoint("TOPLEFT", 1, -1); icon:SetPoint("BOTTOMRIGHT", -1, 1)
             icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-            slot:SetScript("OnEnter", function(self)
-                if not GameTooltip or not self.auraIndex then return end
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                local method = (filter == "HELPFUL" and GameTooltip.SetUnitBuff)
-                    or (filter == "HARMFUL" and GameTooltip.SetUnitDebuff)
-                    or GameTooltip.SetUnitAura
-                if type(method) == "function" and pcall(method, GameTooltip, "targettarget", self.auraIndex, filter) then
-                    GameTooltip:Show()
-                else
-                    GameTooltip:Hide()
-                end
-            end)
+            slot:SetScript("OnEnter", Safe.wrapScript("ToT.AuraEnter", function(self)
+                Safe.setUnitAuraTooltip(self, "targettarget", self.auraIndex, filter, "ANCHOR_RIGHT")
+            end))
             slot:SetScript("OnLeave", function(self)
-                if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
-                    GameTooltip:Hide()
-                end
+                Safe.hideTooltipIfOwned(self)
             end)
             slot:Hide()
             row[i] = {frame = slot, icon = icon}

@@ -1145,6 +1145,35 @@ local function isSpellOverlayGlowing(entry)
     return false
 end
 
+-- On-next-melee attack modifiers (Warrior Heroic Strike / Cleave, Bear Maul, Hunter Raptor Strike):
+-- When already queued (C_Spell.IsCurrentSpell == true), avoid nagging the player to re-press it.
+local ON_NEXT_MELEE_BASE_IDS = {
+    [78]   = true, -- Heroic Strike
+    [845]  = true, -- Cleave
+    [6807] = true, -- Maul
+    [2973] = true, -- Raptor Strike
+}
+
+local function isOnNextMeleeQueued(entry)
+    if not entry or not entry.rule or not ON_NEXT_MELEE_BASE_IDS[entry.rule.id] then return false end
+    local fn = (C_Spell and type(C_Spell.IsCurrentSpell) == "function" and C_Spell.IsCurrentSpell)
+        or (type(IsCurrentSpell) == "function" and IsCurrentSpell)
+    if not fn then return false end
+    local function checkArg(arg)
+        if not arg then return false end
+        local ok, val = pcall(fn, arg)
+        return ok and Safe.readable(val) and val == true
+    end
+    if checkArg(entry.castID) then return true end
+    if entry.name and checkArg(entry.name) then return true end
+    if entry.auraIDs then
+        for sid in pairs(entry.auraIDs) do
+            if sid ~= entry.castID and checkArg(sid) then return true end
+        end
+    end
+    return false
+end
+
 -- Returns: usable (boolean|nil), insufficientPower (boolean)
 local function checkSpellUsable(castID)
     if C_Spell and type(C_Spell.IsSpellUsable) == "function" then
@@ -1597,7 +1626,7 @@ function RotationAdvisor.Evaluate(slotSpellIDs, slotObjByID, slotObjByName)
                         reason = "核心冷却就绪"
                     end
                 elseif rule.when == "filler" then
-                    if usable ~= false and inCombat then
+                    if usable ~= false and inCombat and not isOnNextMeleeQueued(entry) then
                         pass = true
                         reason = "常规填充"
                     end

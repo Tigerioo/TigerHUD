@@ -25,6 +25,47 @@ local ZONE_META = {
     {key = "zone6", title = "控制打断", row = 3, col = 2},
 }
 
+-- Common party/raid buffs from other classes that players may want to manually add to Zone 1.
+local COMMON_EXTERNAL_BUFF_IDS = {
+    10060, -- 能量灌注
+    1022,  -- 保护祝福
+    1044,  -- 自由祝福
+    1038,  -- 拯救祝福
+    6940,  -- 牺牲祝福
+    29166, -- 激活
+    17,    -- 真言术：盾
+    139,   -- 恢复
+    774,   -- 回春术
+    8936,  -- 愈合
+    6673,  -- 战斗怒吼
+    1243,  -- 真言术：韧
+    14752, -- 神圣之灵
+    6346,  -- 防护恐惧结界
+    1126,  -- 野性印记
+    467,   -- 荆棘术
+    1459,  -- 奥术智慧
+    20217, -- 王者祝福
+    19740, -- 力量祝福
+    19742, -- 智慧祝福
+    20911, -- 庇护祝福
+    20707, -- 灵魂石复活
+}
+
+local function getCursorSpellID()
+    if type(TigerHUD.resolveCursorSpell) == "function" then
+        return TigerHUD.resolveCursorSpell()
+    end
+    if type(GetCursorInfo) ~= "function" then return nil end
+    local ok, kind, a, _, c = pcall(GetCursorInfo)
+    if not ok or not Safe.readable(kind) then return nil end
+    if kind == "spell" and Safe.validID(c) then return c end
+    if kind == "macro" and Safe.finite(a) and type(GetMacroSpell) == "function" then
+        local mOk, sid = pcall(GetMacroSpell, a)
+        if mOk and Safe.validID(sid) then return sid end
+    end
+    return nil
+end
+
 local function spellTexture(id)
     if not Safe.validID(id) then return nil end
     if C_Spell and type(C_Spell.GetSpellTexture) == "function" then
@@ -217,17 +258,51 @@ function TigerHUD.mountModePage(parent)
     p.layoutActionBtn:SetPoint("TOPLEFT", 0, -334)
 
     renderSpellList = function()
-        local query = Safe.text(p.searchBox:GetText()):lower()
+        local query = Safe.text(p.searchBox:GetText()):lower():match("^%s*(.-)%s*$") or ""
         local book = ClassInfo.scanSpellBook(false) or {}
         local filtered = {}
+        local seenIDs, seenNames = {}, {}
+
+        if selectedZoneKey == "zone1" and query:match("^%d+$") then
+            local typedID = tonumber(query)
+            if Safe.validID(typedID) then
+                local nm, ic = ClassInfo.spellInfo(typedID)
+                if type(nm) == "string" and nm ~= "" then
+                    local learned = not (TigerHUD.TalentSpecs and type(TigerHUD.TalentSpecs.IsSpellIDLearned) == "function")
+                        or TigerHUD.TalentSpecs.IsSpellIDLearned(typedID)
+                    filtered[#filtered + 1] = {id = typedID, name = nm, icon = ic, external = not learned}
+                    seenIDs[typedID] = true
+                    seenNames[nm] = true
+                end
+            end
+        end
+
         for i = 1, #book do
             local entry = book[i]
             local nl = entry.nameLower or (entry.name and entry.name:lower()) or ""
             local ids = entry.idStr or tostring(entry.id)
-            if query == "" or nl:find(query, 1, true) or ids:find(query, 1, true) then
+            if not seenIDs[entry.id] and (query == "" or nl:find(query, 1, true) or ids:find(query, 1, true)) then
                 filtered[#filtered + 1] = entry
+                seenIDs[entry.id] = true
+                if entry.name then seenNames[entry.name] = true end
             end
         end
+
+        if selectedZoneKey == "zone1" then
+            for _, extID in ipairs(COMMON_EXTERNAL_BUFF_IDS) do
+                if not seenIDs[extID] then
+                    local nm, ic = ClassInfo.spellInfo(extID)
+                    if type(nm) == "string" and nm ~= "" and not seenNames[nm] then
+                        if query == "" or nm:lower():find(query, 1, true) or tostring(extID):find(query, 1, true) then
+                            filtered[#filtered + 1] = {id = extID, name = nm, icon = ic, external = true}
+                            seenIDs[extID] = true
+                            seenNames[nm] = true
+                        end
+                    end
+                end
+            end
+        end
+
         local totalPages = math.max(1, math.ceil(#filtered / SPELL_ROWS_PER_PAGE))
         if spellPage > totalPages then spellPage = totalPages end
         if spellPage < 1 then spellPage = 1 end
@@ -238,7 +313,7 @@ function TigerHUD.mountModePage(parent)
             if entry then
                 rb.spellID = entry.id
                 Safe.setTexture(rb.icon, entry.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                Safe.setText(rb.nameText, entry.name)
+                Safe.setText(rb.nameText, entry.external and ("|cff88c4ff[他人]|r " .. entry.name) or entry.name)
                 Safe.setText(rb.idText, "#" .. (entry.idStr or tostring(entry.id)))
                 Safe.setShown(rb, true)
             else
@@ -349,6 +424,174 @@ function TigerHUD.mountZonesLayoutPage(parent)
     -- Left Card (344 x 477): Skill Group Selector & 8-Slot Editor
     local leftCard, left = Widgets.Card(p, 0, 0, 344, 477, "技能分组")
 
+    -- Lightweight internal drag-and-drop ghost (zero idle OnUpdate, OOC only)
+    local dragState = nil
+    local dragGhost = CreateFrame("Frame", nil, UIParent)
+    dragGhost:SetSize(36, 36)
+    dragGhost:SetFrameStrata("TOOLTIP")
+    dragGhost:EnableMouse(false)
+    local gbg = dragGhost:CreateTexture(nil, "BACKGROUND")
+    gbg:SetAllPoints(); gbg:SetColorTexture(0.05, 0.04, 0.03, 0.94)
+    Widgets.AddBorder(dragGhost, 1.0, 0.84, 0.28, 0.96, 1)
+    dragGhost.icon = dragGhost:CreateTexture(nil, "ARTWORK")
+    dragGhost.icon:SetPoint("TOPLEFT", 2, -2); dragGhost.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    dragGhost.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    dragGhost.hint = dragGhost:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    dragGhost.hint:SetPoint("TOP", dragGhost, "BOTTOM", 0, -3)
+    dragGhost.hint:SetShadowColor(0, 0, 0, 1); dragGhost.hint:SetShadowOffset(1, -1)
+    dragGhost.hint:SetTextColor(1.0, 0.88, 0.42)
+    dragGhost:Hide()
+
+    local function clearDropHighlights()
+        for i = 1, 8 do
+            local sb = p.slotBtns and p.slotBtns[i]
+            if sb and sb.dropHL then sb.dropHL:Hide() end
+        end
+        for _, meta in ipairs(ZONE_META) do
+            local tb = p.zoneTabs and p.zoneTabs[meta.key]
+            if tb and tb.dropHL then tb.dropHL:Hide() end
+        end
+    end
+
+    local function cancelConfigDrag()
+        if dragState and dragState.btn and dragState.btn.icon then
+            dragState.btn.icon:SetAlpha(1)
+        end
+        dragState = nil
+        clearDropHighlights()
+        dragGhost:SetScript("OnUpdate", nil)
+        dragGhost:Hide()
+    end
+
+    local function updateDragGhostFrame(self)
+        if Safe.inCombat() or not dragState or not p:IsShown() then
+            cancelConfigDrag()
+            return
+        end
+        if type(GetCursorPosition) == "function" then
+            local cx, cy = Safe.call2(GetCursorPosition)
+            local sc = UIParent and Safe.call(UIParent.GetEffectiveScale, UIParent) or 1
+            if not Safe.finite(sc) or sc <= 0 then sc = 1 end
+            if Safe.finite(cx) and Safe.finite(cy) then
+                self:ClearAllPoints()
+                self:SetPoint("CENTER", UIParent, "BOTTOMLEFT", cx / sc, cy / sc)
+            end
+        end
+        clearDropHighlights()
+        local hintText = dragState.spellName or ""
+        for i = 1, 8 do
+            local sb = p.slotBtns[i]
+            if sb and sb:IsMouseOver() then
+                if sb.dropHL then sb.dropHL:Show() end
+                if dragState.kind == "slot" then
+                    hintText = (i == dragState.index) and hintText or ("换位至槽位 " .. i)
+                else
+                    hintText = "放入槽位 " .. i
+                end
+                self.hint:SetText(hintText)
+                return
+            end
+        end
+        for _, meta in ipairs(ZONE_META) do
+            local tb = p.zoneTabs[meta.key]
+            if tb and tb:IsMouseOver() then
+                if tb.dropHL then tb.dropHL:Show() end
+                if dragState.kind == "slot" then
+                    hintText = (meta.key == dragState.zone) and hintText or ("移至「" .. meta.title .. "」")
+                else
+                    hintText = "加入「" .. meta.title .. "」"
+                end
+                self.hint:SetText(hintText)
+                return
+            end
+        end
+        if dragState.kind == "slot" and not leftCard:IsMouseOver() then
+            hintText = "松手清空槽位"
+        end
+        self.hint:SetText(hintText)
+    end
+
+    local function startConfigDrag(kind, spellID, zoneKey, slotIndex, srcBtn)
+        if Safe.inCombat() or not Safe.validID(spellID) then return end
+        cancelConfigDrag()
+        if srcBtn then Safe.hideTooltipIfOwned(srcBtn) end
+        local nm = select(1, ClassInfo.spellInfo(spellID)) or ("#" .. tostring(spellID))
+        dragState = {
+            kind = kind,
+            spellID = spellID,
+            spellName = nm,
+            zone = zoneKey,
+            index = slotIndex,
+            btn = srcBtn,
+        }
+        if srcBtn and srcBtn.icon then srcBtn.icon:SetAlpha(0.35) end
+        dragGhost.icon:SetTexture(spellTexture(spellID) or "Interface\\Icons\\INV_Misc_QuestionMark")
+        dragGhost.hint:SetText(nm)
+        dragGhost:Show()
+        updateDragGhostFrame(dragGhost)
+        dragGhost:SetScript("OnUpdate", updateDragGhostFrame)
+    end
+
+    local function finishConfigDrag()
+        local state = dragState
+        cancelConfigDrag()
+        if not state or Safe.inCombat() then return end
+
+        for i = 1, 8 do
+            local sb = p.slotBtns[i]
+            if sb and sb:IsMouseOver() then
+                if state.kind == "slot" then
+                    if i ~= state.index then
+                        selectedZoneSlot = i
+                        perform(TigerHUD.swapHUDZoneSlots, state.zone, state.index, i)
+                    end
+                else
+                    selectedZoneSlot = i
+                    perform(TigerHUD.setHUDZoneSlot, selectedZoneKey, i, state.spellID)
+                end
+                return
+            end
+        end
+
+        for _, meta in ipairs(ZONE_META) do
+            local zk = meta.key
+            local tb = p.zoneTabs[zk]
+            if tb and tb:IsMouseOver() then
+                if state.kind == "slot" then
+                    if zk ~= state.zone then
+                        perform(TigerHUD.moveHUDZoneSlot, state.zone, state.index, zk, nil)
+                    end
+                else
+                    local zInfo = type(TigerHUD.getHUDZones) == "function" and TigerHUD.getHUDZones() or {zones = {}}
+                    local targetList = (zInfo.zones and zInfo.zones[zk]) or {}
+                    for _, existing in ipairs(targetList) do
+                        if existing == state.spellID then
+                            if Shell then Shell.SetStatus("「" .. state.spellName .. "」已在「" .. meta.title .. "」中") end
+                            return
+                        end
+                    end
+                    if #targetList >= 8 then
+                        if Shell then Shell.SetStatus("「" .. meta.title .. "」已满（最多 8 个）") end
+                        return
+                    end
+                    if perform(TigerHUD.setHUDZoneSlot, zk, #targetList + 1, state.spellID) and Shell then
+                        Shell.SetStatus(string.format("已将「%s」加入「%s」", state.spellName, meta.title))
+                    end
+                end
+                return
+            end
+        end
+
+        if state.kind == "slot" and not leftCard:IsMouseOver() then
+            perform(TigerHUD.setHUDZoneSlot, state.zone, state.index, nil)
+        end
+    end
+
+    p:HookScript("OnHide", cancelConfigDrag)
+    if Events and type(Events.RegisterEvent) == "function" then
+        Events.RegisterEvent("ZonesLayoutDrag", "PLAYER_REGEN_DISABLED", cancelConfigDrag)
+    end
+
     local fillBtn = Widgets.Button(leftCard, 86, 20, "按专精填充", function()
         perform(TigerHUD.applySpecPresetToHUD)
     end, "primary")
@@ -371,10 +614,14 @@ function TigerHUD.mountZonesLayoutPage(parent)
             render()
         end)
         b:SetPoint("TOPLEFT", meta.col == 1 and 0 or 164, -((meta.row - 1) * 32))
+        b.dropHL = b:CreateTexture(nil, "OVERLAY")
+        b.dropHL:SetAllPoints()
+        b.dropHL:SetColorTexture(1.0, 0.86, 0.28, 0.28)
+        b.dropHL:Hide()
         p.zoneTabs[zk] = b
     end
 
-    Widgets.SubHeader(left, 0, 108, 320, "槽位编辑（左键选 · 右键清）")
+    Widgets.SubHeader(left, 0, 108, 320, "槽位编辑（拖动换位 · 右键清）")
 
     p.zoneEnableToggle = Widgets.Toggle(left, 212, 104, 108, "启用该分组", function(self)
         if Safe.inCombat() then
@@ -404,12 +651,17 @@ function TigerHUD.mountZonesLayoutPage(parent)
         b:SetSize(slotSize, slotSize)
         b:SetPoint("TOPLEFT", startX + col * (slotSize + slotGap), -(138 + row * (slotSize + 14)))
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        b:RegisterForDrag("LeftButton")
         local bg = b:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints(); bg:SetColorTexture(0.06, 0.05, 0.045, 0.96)
         Widgets.AddBorder(b, 0.45, 0.36, 0.22, 0.55, 1)
         local hl = b:CreateTexture(nil, "HIGHLIGHT")
         hl:SetPoint("TOPLEFT", 1, -1); hl:SetPoint("BOTTOMRIGHT", -1, 1)
         hl:SetColorTexture(1, 0.85, 0.35, 0.14)
+        b.dropHL = b:CreateTexture(nil, "OVERLAY")
+        b.dropHL:SetPoint("TOPLEFT", 1, -1); b.dropHL:SetPoint("BOTTOMRIGHT", -1, 1)
+        b.dropHL:SetColorTexture(1.0, 0.88, 0.28, 0.34)
+        b.dropHL:Hide()
         b.icon = b:CreateTexture(nil, "ARTWORK")
         b.icon:SetPoint("TOPLEFT", 3, -3); b.icon:SetPoint("BOTTOMRIGHT", -3, 3)
         b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -424,11 +676,18 @@ function TigerHUD.mountZonesLayoutPage(parent)
 
         b:SetScript("OnReceiveDrag", function()
             if Safe.inCombat() then return end
-            local ok, kind, _, _, id = pcall(GetCursorInfo)
-            if ok and kind == "spell" and Safe.validID(id) then
+            local id = getCursorSpellID()
+            if id then
                 if type(ClearCursor) == "function" then pcall(ClearCursor) end
                 perform(TigerHUD.setHUDZoneSlot, selectedZoneKey, slotIndex, id)
             end
+        end)
+        b:SetScript("OnDragStart", function(self)
+            if Safe.inCombat() or not self.spellID then return end
+            startConfigDrag("slot", self.spellID, selectedZoneKey, slotIndex, self)
+        end)
+        b:SetScript("OnDragStop", function()
+            finishConfigDrag()
         end)
         b:SetScript("OnClick", function(_, mouse)
             if Safe.inCombat() then
@@ -439,8 +698,8 @@ function TigerHUD.mountZonesLayoutPage(parent)
                 perform(TigerHUD.setHUDZoneSlot, selectedZoneKey, slotIndex, nil)
                 return
             end
-            local ok, kind, _, _, id = pcall(GetCursorInfo)
-            if ok and kind == "spell" and Safe.validID(id) then
+            local id = getCursorSpellID()
+            if id then
                 if type(ClearCursor) == "function" then pcall(ClearCursor) end
                 perform(TigerHUD.setHUDZoneSlot, selectedZoneKey, slotIndex, id)
             else
@@ -452,18 +711,24 @@ function TigerHUD.mountZonesLayoutPage(parent)
             if self.spellID and GameTooltip then
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
                 if type(GameTooltip.SetSpellByID) == "function" then GameTooltip:SetSpellByID(self.spellID) end
-                GameTooltip:AddLine("右键清空该槽位", 0.72, 0.68, 0.60)
+                if selectedZoneKey == "zone1" and type(TigerHUD.getBuffWatchKind) == "function" then
+                    local k = TigerHUD.getBuffWatchKind(self.spellID)
+                    GameTooltip:AddLine(k == "proc"
+                        and "模式：触发弹窗（支持他人释放）"
+                        or "模式：常驻提醒（缺失显示“补”）", 0.96, 0.84, 0.42)
+                end
+                GameTooltip:AddLine("拖动换位/跨组 · 拖出或右键清空", 0.72, 0.68, 0.60)
                 GameTooltip:Show()
             end
         end)
-        b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+        b:SetScript("OnLeave", function(self) Safe.hideTooltipIfOwned(self) end)
         p.slotBtns[i] = b
     end
 
-    -- Selected Slot Inspector Box (y = 286..374)
+    -- Selected Slot Inspector Box (y = 280..364)
     local infoBox = CreateFrame("Frame", nil, left)
-    infoBox:SetPoint("TOPLEFT", 0, -288)
-    infoBox:SetSize(320, 86)
+    infoBox:SetPoint("TOPLEFT", 0, -280)
+    infoBox:SetSize(320, 84)
     local ibg = infoBox:CreateTexture(nil, "BACKGROUND")
     ibg:SetAllPoints(); ibg:SetColorTexture(0.05, 0.045, 0.04, 0.88)
     Widgets.AddBorder(infoBox, 0.62, 0.47, 0.22, 0.28, 1)
@@ -474,7 +739,7 @@ function TigerHUD.mountZonesLayoutPage(parent)
     if type(p.selSlotTitle.SetWordWrap) == "function" then p.selSlotTitle:SetWordWrap(false) end
 
     p.selSlotSub = infoBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    p.selSlotSub:SetPoint("TOPLEFT", 10, -30)
+    p.selSlotSub:SetPoint("TOPLEFT", 10, -28)
     p.selSlotSub:SetWidth(298); p.selSlotSub:SetJustifyH("LEFT")
     if type(p.selSlotSub.SetWordWrap) == "function" then p.selSlotSub:SetWordWrap(false) end
 
@@ -493,8 +758,25 @@ function TigerHUD.mountZonesLayoutPage(parent)
     p.clearSlotBtn:SetPoint("BOTTOMRIGHT", -10, 10)
     p.clearSlotBtn:Hide()
 
-    local dragNote = Widgets.Label(left, 0, 392, "可从右侧技能列表点击填入，或直接从法术书拖入槽位。", "GameFontDisableSmall", 320)
+    p.autoShortBuffToggle = Widgets.Toggle(left, 0, 372, 320, "自动显示本职业 ≤30秒 自身增益", function(self)
+        if Safe.inCombat() then
+            if Shell then Shell.SetStatus("战斗中无法调整增益设置") end
+            render()
+            return
+        end
+        local on = self:GetChecked() == true
+        if type(TigerHUD.setAutoSelfShortBuffsEnabled) == "function" then
+            TigerHUD.setAutoSelfShortBuffsEnabled(on)
+        else
+            DB.Set("hud", "buffAutoSelfShort", on)
+        end
+        render()
+    end)
+    p.autoShortBuffToggle:Hide()
+
+    local dragNote = Widgets.Label(left, 0, 380, "", "GameFontDisableSmall", 320)
     if type(dragNote.SetWordWrap) == "function" then dragNote:SetWordWrap(true) end
+    p.dragNote = dragNote
 
     -- Right Card (334 x 477): Learned Spellbook Picker
     local _, right = Widgets.Card(p, 356, 0, 334, 477, "已学技能")
@@ -511,6 +793,7 @@ function TigerHUD.mountZonesLayoutPage(parent)
         local rb = CreateFrame("Button", nil, right)
         rb:SetSize(310, 26)
         rb:SetPoint("TOPLEFT", 0, -(34 + (row - 1) * 29))
+        rb:RegisterForDrag("LeftButton")
         local rbg = rb:CreateTexture(nil, "BACKGROUND")
         rbg:SetAllPoints()
         local shade = (row % 2 == 1) and 0.095 or 0.070
@@ -537,6 +820,19 @@ function TigerHUD.mountZonesLayoutPage(parent)
                 end
             end
         end)
+        rb:SetScript("OnDragStart", function(self)
+            if Safe.inCombat() or not self.spellID then return end
+            startConfigDrag("book", self.spellID, nil, nil, self)
+        end)
+        rb:SetScript("OnDragStop", function()
+            finishConfigDrag()
+        end)
+        rb:SetScript("OnEnter", function(self)
+            if self.spellID then Safe.setSpellTooltip(self, self.spellID, "ANCHOR_LEFT") end
+        end)
+        rb:SetScript("OnLeave", function(self)
+            Safe.hideTooltipIfOwned(self)
+        end)
         rb:Hide()
         p.spellRows[row] = rb
     end
@@ -557,17 +853,51 @@ function TigerHUD.mountZonesLayoutPage(parent)
     p.nextPageBtn:SetPoint("BOTTOMRIGHT", 0, 2)
 
     renderSpellList = function()
-        local query = Safe.text(p.searchBox:GetText()):lower()
+        local query = Safe.text(p.searchBox:GetText()):lower():match("^%s*(.-)%s*$") or ""
         local book = ClassInfo.scanSpellBook(false) or {}
         local filtered = {}
+        local seenIDs, seenNames = {}, {}
+
+        if selectedZoneKey == "zone1" and query:match("^%d+$") then
+            local typedID = tonumber(query)
+            if Safe.validID(typedID) then
+                local nm, ic = ClassInfo.spellInfo(typedID)
+                if type(nm) == "string" and nm ~= "" then
+                    local learned = not (TigerHUD.TalentSpecs and type(TigerHUD.TalentSpecs.IsSpellIDLearned) == "function")
+                        or TigerHUD.TalentSpecs.IsSpellIDLearned(typedID)
+                    filtered[#filtered + 1] = {id = typedID, name = nm, icon = ic, external = not learned}
+                    seenIDs[typedID] = true
+                    seenNames[nm] = true
+                end
+            end
+        end
+
         for i = 1, #book do
             local entry = book[i]
             local nl = entry.nameLower or (entry.name and entry.name:lower()) or ""
             local ids = entry.idStr or tostring(entry.id)
-            if query == "" or nl:find(query, 1, true) or ids:find(query, 1, true) then
+            if not seenIDs[entry.id] and (query == "" or nl:find(query, 1, true) or ids:find(query, 1, true)) then
                 filtered[#filtered + 1] = entry
+                seenIDs[entry.id] = true
+                if entry.name then seenNames[entry.name] = true end
             end
         end
+
+        if selectedZoneKey == "zone1" then
+            for _, extID in ipairs(COMMON_EXTERNAL_BUFF_IDS) do
+                if not seenIDs[extID] then
+                    local nm, ic = ClassInfo.spellInfo(extID)
+                    if type(nm) == "string" and nm ~= "" and not seenNames[nm] then
+                        if query == "" or nm:lower():find(query, 1, true) or tostring(extID):find(query, 1, true) then
+                            filtered[#filtered + 1] = {id = extID, name = nm, icon = ic, external = true}
+                            seenIDs[extID] = true
+                            seenNames[nm] = true
+                        end
+                    end
+                end
+            end
+        end
+
         local totalPages = math.max(1, math.ceil(#filtered / SPELL_ROWS_PER_PAGE))
         if spellPage > totalPages then spellPage = totalPages end
         if spellPage < 1 then spellPage = 1 end
@@ -578,7 +908,7 @@ function TigerHUD.mountZonesLayoutPage(parent)
             if entry then
                 rb.spellID = entry.id
                 Safe.setTexture(rb.icon, entry.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                Safe.setText(rb.nameText, entry.name)
+                Safe.setText(rb.nameText, entry.external and ("|cff88c4ff[他人]|r " .. entry.name) or entry.name)
                 Safe.setText(rb.idText, "#" .. (entry.idStr or tostring(entry.id)))
                 Safe.setShown(rb, true)
             else
@@ -658,6 +988,24 @@ function TigerHUD.mountZonesLayoutPage(parent)
             p.zone1KindBtn:Show()
         else
             p.zone1KindBtn:Hide()
+        end
+
+        if p.autoShortBuffToggle then
+            local isZ1 = (selectedZoneKey == "zone1")
+            p.autoShortBuffToggle:SetShown(isZ1)
+            if isZ1 then
+                p.autoShortBuffToggle:SetChecked(DB.Get("hud", "buffAutoSelfShort", true) ~= false)
+            end
+        end
+        if p.dragNote then
+            p.dragNote:ClearAllPoints()
+            if selectedZoneKey == "zone1" then
+                p.dragNote:SetPoint("TOPLEFT", left, "TOPLEFT", 0, -400)
+                p.dragNote:SetText("他人释放的增益默认不自动显示；上方槽位可手动加入他人增益或长时增益（右侧支持输法术 ID 搜索）。")
+            else
+                p.dragNote:SetPoint("TOPLEFT", left, "TOPLEFT", 0, -380)
+                p.dragNote:SetText("点击或拖入右侧技能 / 法术书 / 宏；拖动槽位可换位、跨组或拖出清空。\n屏幕技能栏按住 Shift + 左键拖动亦可直接换位或拖出移除。")
+            end
         end
 
         renderSpellList()
@@ -899,17 +1247,51 @@ function TigerHUD.mountAppearancePage(parent)
     if type(p.nativeHint.SetWordWrap) == "function" then p.nativeHint:SetWordWrap(false) end
 
     renderSpellList = function()
-        local query = Safe.text(p.searchBox:GetText()):lower()
+        local query = Safe.text(p.searchBox:GetText()):lower():match("^%s*(.-)%s*$") or ""
         local book = ClassInfo.scanSpellBook(false) or {}
         local filtered = {}
+        local seenIDs, seenNames = {}, {}
+
+        if selectedZoneKey == "zone1" and query:match("^%d+$") then
+            local typedID = tonumber(query)
+            if Safe.validID(typedID) then
+                local nm, ic = ClassInfo.spellInfo(typedID)
+                if type(nm) == "string" and nm ~= "" then
+                    local learned = not (TigerHUD.TalentSpecs and type(TigerHUD.TalentSpecs.IsSpellIDLearned) == "function")
+                        or TigerHUD.TalentSpecs.IsSpellIDLearned(typedID)
+                    filtered[#filtered + 1] = {id = typedID, name = nm, icon = ic, external = not learned}
+                    seenIDs[typedID] = true
+                    seenNames[nm] = true
+                end
+            end
+        end
+
         for i = 1, #book do
             local entry = book[i]
             local nl = entry.nameLower or (entry.name and entry.name:lower()) or ""
             local ids = entry.idStr or tostring(entry.id)
-            if query == "" or nl:find(query, 1, true) or ids:find(query, 1, true) then
+            if not seenIDs[entry.id] and (query == "" or nl:find(query, 1, true) or ids:find(query, 1, true)) then
                 filtered[#filtered + 1] = entry
+                seenIDs[entry.id] = true
+                if entry.name then seenNames[entry.name] = true end
             end
         end
+
+        if selectedZoneKey == "zone1" then
+            for _, extID in ipairs(COMMON_EXTERNAL_BUFF_IDS) do
+                if not seenIDs[extID] then
+                    local nm, ic = ClassInfo.spellInfo(extID)
+                    if type(nm) == "string" and nm ~= "" and not seenNames[nm] then
+                        if query == "" or nm:lower():find(query, 1, true) or tostring(extID):find(query, 1, true) then
+                            filtered[#filtered + 1] = {id = extID, name = nm, icon = ic, external = true}
+                            seenIDs[extID] = true
+                            seenNames[nm] = true
+                        end
+                    end
+                end
+            end
+        end
+
         local totalPages = math.max(1, math.ceil(#filtered / SPELL_ROWS_PER_PAGE))
         if spellPage > totalPages then spellPage = totalPages end
         if spellPage < 1 then spellPage = 1 end
@@ -920,7 +1302,7 @@ function TigerHUD.mountAppearancePage(parent)
             if entry then
                 rb.spellID = entry.id
                 Safe.setTexture(rb.icon, entry.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                Safe.setText(rb.nameText, entry.name)
+                Safe.setText(rb.nameText, entry.external and ("|cff88c4ff[他人]|r " .. entry.name) or entry.name)
                 Safe.setText(rb.idText, "#" .. (entry.idStr or tostring(entry.id)))
                 Safe.setShown(rb, true)
             else

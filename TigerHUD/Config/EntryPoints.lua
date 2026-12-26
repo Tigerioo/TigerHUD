@@ -49,16 +49,15 @@ do
                     if mouse == "RightButton" then LayoutEdit.Toggle()
                     else Shell.Toggle() end
                 end)
-                f:SetScript("OnEnter", function(self)
-                    if GameTooltip then
-                        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-                        GameTooltip:SetText("TigerHUD")
-                        GameTooltip:AddLine("左键：打开配置", 0.9, 0.86, 0.76)
-                        GameTooltip:AddLine("右键：移动位置", 0.9, 0.86, 0.76)
-                        GameTooltip:Show()
+                f:SetScript("OnEnter", Safe.wrapScript("Minimap.Enter", function(self)
+                    if GameTooltip and pcall(GameTooltip.SetOwner, GameTooltip, self, "ANCHOR_LEFT") then
+                        pcall(GameTooltip.SetText, GameTooltip, "TigerHUD")
+                        pcall(GameTooltip.AddLine, GameTooltip, "左键：打开配置", 0.9, 0.86, 0.76)
+                        pcall(GameTooltip.AddLine, GameTooltip, "右键：移动位置", 0.9, 0.86, 0.76)
+                        pcall(GameTooltip.Show, GameTooltip)
                     end
-                end)
-                f:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+                end))
+                f:SetScript("OnLeave", function(self) Safe.hideTooltipIfOwned(self) end)
             else
                 button:SetParent(map)
             end
@@ -160,10 +159,17 @@ SlashCmdList.TIGERHUD = function(input)
         Safe.print(msg or (ok and "导入完成" or "导入失败"))
     elseif cmd == "diag" or cmd == "status" then
         if TigerHUD.Diagnostics then TigerHUD.Diagnostics.PrintSummary() end
+    elseif cmd == "errors" or cmd == "err" then
+        if arg == "clear" or arg == "reset" then
+            if Safe.clearErrors then Safe.clearErrors() end
+            Safe.print("已清空 TigerHUD 内部异常记录。")
+        elseif TigerHUD.Diagnostics and type(TigerHUD.Diagnostics.PrintErrors) == "function" then
+            TigerHUD.Diagnostics.PrintErrors()
+        end
     elseif cmd == "reset" then
         local ok, reason = LayoutEdit.ResetAll()
         if ok == false and reason then Safe.print(reason) else Safe.print("已复位 TigerHUD 位置。") end
     else
-        Safe.print("命令：/thud（配置）| /thud full（完整界面）| /thud mini（极简监控）| /thud badge（仅技能提示）| /thud layout（拖拽）| /thud rot [auto|st|aoe|debug] | /thud swing test | /thud diag")
+        Safe.print("命令：/thud（配置）| /thud full（完整界面）| /thud mini（极简监控）| /thud badge（仅技能提示）| /thud layout（拖拽）| /thud rot [auto|st|aoe|debug] | /thud swing test | /thud diag | /thud errors")
     end
 end

@@ -3,6 +3,9 @@
 ## Notes: 《魔兽世界：无限》零冲突多形态战斗 HUD 与 WoWSims 27 专精内置循环插件：支持「完整界面」「极简监控」「仅技能提示」模式及多套暗黑/铜金/寒铁按钮风格，兼容 ElvUI / NDui / Cell / Plater / Bartender4 / Dominos 与暴雪原生界面。
 ## Author: Tigerio
 ## Version: 1.0.0
+## Category: Tigerio's AddOns
+## Category-zhCN: 虎里奥的插件
+## Category-zhTW: 虎里奧的插件
 ## SavedVariables: TigerHUDAccountDB
 ## SavedVariablesPerCharacter: TigerHUDDB
 ## OptionalDeps: LibSharedMedia-3.0, TigerUI, ElvUI, NDui, Bartender4, Dominos

@@ -102,16 +102,11 @@ function toolbox.attachHUDTargetState(hud)
         local border = slot:CreateTexture(nil, "OVERLAY")
         border:SetAllPoints(slot)
         border:SetTexture(MEDIA .. "SlotFrame.tga")
-        slot:SetScript("OnEnter", function(self)
-            if not GameTooltip or not self.auraIndex then return end
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            local method = GameTooltip.SetUnitBuff or GameTooltip.SetUnitAura
-            if type(method) == "function" and pcall(method, GameTooltip, "target", self.auraIndex, "HELPFUL") then
-                GameTooltip:Show()
-            else GameTooltip:Hide() end
-        end)
+        slot:SetScript("OnEnter", Safe.wrapScript("TargetState.BuffEnter", function(self)
+            Safe.setUnitAuraTooltip(self, "target", self.auraIndex, "HELPFUL", "ANCHOR_RIGHT")
+        end))
         slot:SetScript("OnLeave", function(self)
-            if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+            Safe.hideTooltipIfOwned(self)
         end)
         slot:Hide()
         icons[i] = {frame = slot, image = image}
@@ -144,18 +139,12 @@ function toolbox.attachHUDTargetState(hud)
             border:SetTexture(MEDIA .. "SlotFrame.tga")
             border:SetVertexColor(0.95, 0.36, 0.28, 1)
             local cooldown = createAuraCooldown(slot, image)
-            slot:SetScript("OnEnter", function(self)
-                if not GameTooltip or not self.auraIndex then return end
-                GameTooltip:SetOwner(self, self.unit == "player" and "ANCHOR_LEFT" or "ANCHOR_RIGHT")
-                local method = GameTooltip.SetUnitDebuff or GameTooltip.SetUnitAura
-                if type(method) == "function" and pcall(method, GameTooltip, self.unit, self.auraIndex, "HARMFUL") then
-                    GameTooltip:Show()
-                else GameTooltip:Hide() end
-            end)
+            slot:SetScript("OnEnter", Safe.wrapScript("TargetState.DebuffEnter", function(self)
+                Safe.setUnitAuraTooltip(self, self.unit, self.auraIndex, "HARMFUL",
+                    self.unit == "player" and "ANCHOR_LEFT" or "ANCHOR_RIGHT")
+            end))
             slot:SetScript("OnLeave", function(self)
-                if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
-                    GameTooltip:Hide()
-                end
+                Safe.hideTooltipIfOwned(self)
             end)
             slot:Hide()
             debuffs[unit][i] = {frame = slot, image = image, border = border, cooldown = cooldown}
@@ -272,7 +261,7 @@ function toolbox.attachHUDTargetState(hud)
 
     local function clearAuras()
         for _, icon in ipairs(icons) do
-            if GameTooltip and GameTooltip:IsOwned(icon.frame) then GameTooltip:Hide() end
+            Safe.hideTooltipIfOwned(icon.frame)
             icon.frame.auraIndex = nil
             icon.frame:Hide()
         end
@@ -282,9 +271,7 @@ function toolbox.attachHUDTargetState(hud)
     local function updateDebuffs(unit)
         local slots = debuffs[unit]
         for _, icon in ipairs(slots) do
-            if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(icon.frame)) then
-                GameTooltip:Hide()
-            end
+            Safe.hideTooltipIfOwned(icon.frame)
             icon.frame.auraIndex = nil
             icon.frame:Hide()
             clearAuraCooldown(icon.cooldown)

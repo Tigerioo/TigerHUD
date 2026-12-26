@@ -70,6 +70,7 @@ function DB.DefaultProfile()
             zoneAlign = "towardCenter",  -- "towardCenter" | "outward" | "center"
             buttonStyle = "auto",        -- "auto" | "bronze" | "diablo" | "diabloBlood" | "steel" | "flat"
             zoneAutoFilterLearned = true,
+            buffAutoSelfShort = true,    -- Zone 1: auto-display own class buffs with duration <= 30s
             zone1Enabled = true,
             zone2Enabled = true,
             zone3Enabled = true,
@@ -458,6 +459,7 @@ function DB.ExportHUDString()
         "r=" .. tostring(hudCfg.rotationMode or "auto"),
         "g=" .. tostring(hudCfg.rotationGlowStyle or "gold"),
         "bs=" .. tostring(hudCfg.buttonStyle or "auto"),
+        "ba=" .. (hudCfg.buffAutoSelfShort ~= false and "1" or "0"),
         "ze=" .. zeMask,
         "z1=" .. joinIDs(zones.zone1),
         "z1k=" .. table.concat(z1Kinds, ","),
@@ -508,6 +510,7 @@ function DB.ImportHUDString(encoded)
     if kv.bs == "auto" or kv.bs == "bronze" or kv.bs == "diablo" or kv.bs == "diabloBlood" or kv.bs == "steel" or kv.bs == "flat" then
         hudCfg.buttonStyle = kv.bs
     end
+    if kv.ba == "1" or kv.ba == "0" then hudCfg.buffAutoSelfShort = (kv.ba == "1") end
     if type(kv.ze) == "string" and #kv.ze == 6 then
         for zi = 1, 6 do
             local ch = kv.ze:sub(zi, zi)

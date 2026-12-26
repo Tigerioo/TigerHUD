@@ -812,16 +812,20 @@ do
     c.addon.DB.Set("hud", "visibilityMode", "always")
     c.addon.DB.Set("hud", "scale", 1.0)
 
-    -- D3. Zone 1 setHUDZoneSlot multi-return bug fix + proc kind preserved in THUD1 codec + flatSkin in monitorOnly
+    -- D3. Zone 1 setHUDZoneSlot multi-return bug fix + smart default kind + proc kind preserved in THUD1 codec + flatSkin in monitorOnly
     local z1Ok, z1Reason = c.addon.setHUDZoneSlot("zone1", 1, 6673)
     check(z1Ok == true and z1Reason == nil, "setHUDZoneSlot('zone1', ...) returns clean (true, nil), never '增益模块不可用'")
+    check(c.addon.getBuffWatchKind(6673) == "maintain", "Long class buff Battle Shout (6673) smart-defaults to maintain")
     c.addon.setHUDZoneSlot("zone1", 2, 12292)
+    check(c.addon.getBuffWatchKind(12292) == "proc", "Short class buff Sweeping Strikes (12292) smart-defaults to proc")
     c.addon.toggleBuffWatchKind(12292)
-    check(c.addon.getBuffWatchKind(12292) == "proc", "toggleBuffWatchKind switches Zone 1 entry to proc")
+    check(c.addon.getBuffWatchKind(12292) == "maintain", "toggleBuffWatchKind switches Zone 1 entry from proc to maintain")
+    c.addon.toggleBuffWatchKind(12292)
+    check(c.addon.getBuffWatchKind(12292) == "proc", "toggleBuffWatchKind flips back to proc")
     local thudStr = c.addon.DB.ExportHUDString()
     check(thudStr:find("z1k=", 1, true) ~= nil, "THUD1 export encodes z1k proc/maintain metadata")
-    c.addon.toggleBuffWatchKind(12292) -- flip back to maintain
-    check(c.addon.getBuffWatchKind(12292) == "maintain", "toggleBuffWatchKind flips back to maintain")
+    c.addon.toggleBuffWatchKind(12292) -- flip to maintain before testing import restore
+    check(c.addon.getBuffWatchKind(12292) == "maintain", "toggleBuffWatchKind sets maintain before THUD1 import")
     local impOk = c.addon.DB.ImportHUDString(thudStr)
     check(impOk == true and c.addon.getBuffWatchKind(12292) == "proc", "THUD1 import restores Zone 1 proc kind accurately")
 
@@ -1775,6 +1779,154 @@ do
     check(p3.addon.Events.PendingOOCCount() == 0 and not p3.env.TigerHUDMainFrame.oocBadge:IsShown()
         and p3.addon.DB.GetHUDMode() == "monitorOnly",
         "Leaving combat flushes queued mode change and auto-hides pending badge")
+end
+
+-- =========================================================================
+-- PHASE 4: Error Guard, Queued Spell Glow, Skill Bar Drag, Auto <=30s Self Buffs
+-- =========================================================================
+do
+    local currentSpells = {}
+    local oocPlayerAuras = {}
+    local p4 = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[23881]=true, [1680]=true, [78]=true, [845]=true, [6673]=true, [12292]=true, [18499]=true, [871]=true, [6552]=true, [6603]=true},
+        spellNames = {
+            [23881]="嗜血", [1680]="旋风斩", [78]="英勇打击", [845]="顺劈斩",
+            [6673]="战斗怒吼", [12292]="横扫攻击", [18499]="狂暴之怒",
+            [871]="盾墙", [6552]="拳击", [6603]="攻击", [10060]="能量灌注", [2565]="盾牌格挡",
+        },
+        spellBook = {
+            {id=23881, name="嗜血"}, {id=1680, name="旋风斩"}, {id=78, name="英勇打击"},
+            {id=845, name="顺劈斩"}, {id=6673, name="战斗怒吼"}, {id=12292, name="横扫攻击"},
+            {id=18499, name="狂暴之怒"}, {id=871, name="盾墙"}, {id=6552, name="拳击"},
+        },
+        targetExists = true, targetEnemy = true,
+        power = 85, powerMax = 100,
+    })
+    p4.env.C_Spell.IsCurrentSpell = function(arg) return currentSpells[arg] == true end
+    local origGetAuraByIdx = p4.env.C_UnitAuras.GetAuraDataByIndex
+    p4.env.C_UnitAuras.GetAuraDataByIndex = function(unit, idx, filter)
+        if unit == "player" and filter == "HELPFUL|PLAYER" then
+            return oocPlayerAuras[idx]
+        end
+        return origGetAuraByIdx(unit, idx, filter)
+    end
+    p4.fire("PLAYER_LOGIN")
+    p4.fire("PLAYER_ENTERING_WORLD")
+
+    -- 1) Error boundary & Safe.recordError / wrapScript
+    p4.addon.Safe.clearErrors()
+    local badScript = p4.addon.Safe.wrapScript("Test.Fault", function() error("boom-16001") end)
+    local noCrash = pcall(badScript)
+    local errs = p4.addon.Safe.getErrors()
+    check(noCrash and #errs == 1 and errs[1].source == "Test.Fault",
+        "Safe.wrapScript isolates script errors and records structured diagnostic entries")
+    p4.addon.Safe.clearErrors()
+    check(#p4.addon.Safe.getErrors() == 0, "Safe.clearErrors empties recorded error ring")
+
+    -- 2) Queued / active-current spell highlight (Heroic Strike 78) + Auto Attack (6603) exclusion + RotationAdvisor awareness
+    p4.addon.importHUDZonesTable({
+        zone3 = {23881, 1680, 78, 6603},
+        zone4 = {12292, 18499},
+        zone5 = {871},
+        zone6 = {6552},
+    })
+    local hud4 = p4.env.TigerHUDFrame
+    local hsSlot = hud4.zoneSlots.zone3[3]
+    local aaSlot = hud4.zoneSlots.zone3[4]
+    check(hsSlot.spellID == 78 and hsSlot.queuedFrame and not hsSlot.queuedFrame:IsShown(),
+        "Heroic Strike queuedFrame starts hidden before queueing")
+    currentSpells[78] = true
+    currentSpells[6603] = true
+    p4.fire("CURRENT_SPELL_CAST_CHANGED")
+    check(hsSlot.queuedFrame:IsShown() and hsSlot.queuedFrame:GetAlpha() == 1,
+        "CURRENT_SPELL_CAST_CHANGED lights up Heroic Strike (78) queuedFrame")
+    check(not aaSlot.queuedFrame:IsShown(),
+        "Auto Attack (6603) is excluded from queuedFrame highlight")
+
+    -- RotationAdvisor skips Heroic Strike (78) when already queued on next melee swing
+    p4.env.C_Spell.GetSpellCooldown = function(id)
+        if id == 23881 or id == 1680 then return {startTime = 999, duration = 6, isEnabled = true, isOnGCD = false} end
+        return {startTime = 0, duration = 0, isEnabled = true, isOnGCD = false}
+    end
+    p4.setCombat(true)
+    p4.fire("PLAYER_REGEN_DISABLED")
+    p4.tick(0.25)
+    local stQueued = p4.addon.getRotationState()
+    check(stQueued.recommendedID ~= 78,
+        "RotationAdvisor does not keep recommending Heroic Strike (78) once already queued (got " .. tostring(stQueued.recommendedID) .. ")")
+
+    -- Cancelling / landing Heroic Strike immediately clears queued highlight
+    currentSpells[78] = false
+    p4.fire("CURRENT_SPELL_CAST_CHANGED")
+    check(not hsSlot.queuedFrame:IsShown(),
+        "Clearing Heroic Strike current-spell state immediately hides queuedFrame")
+    p4.setCombat(false)
+    p4.fire("PLAYER_REGEN_ENABLED")
+
+    -- 3) Skill Bar Drag-and-Drop APIs (swap, cross-zone move, cross-zone swap, zone frame detach/reset, cursor spell/macro)
+    local okSwap = p4.addon.swapHUDZoneSlots("zone3", 1, 2)
+    local zAfterSwap = p4.addon.getHUDZones().zones.zone3
+    check(okSwap and zAfterSwap[1] == 1680 and zAfterSwap[2] == 23881,
+        "swapHUDZoneSlots swaps slot positions within the same zone")
+
+    local okMove = p4.addon.moveHUDZoneSlot("zone3", 4, "zone5", nil)
+    local zAfterMove = p4.addon.getHUDZones().zones
+    check(okMove and #zAfterMove.zone3 == 3 and zAfterMove.zone5[2] == 6603,
+        "moveHUDZoneSlot moves spell cleanly to another zone")
+
+    local okCrossSwap = p4.addon.moveHUDZoneSlot("zone3", 1, "zone4", 1)
+    local zAfterCross = p4.addon.getHUDZones().zones
+    check(okCrossSwap and zAfterCross.zone3[1] == 12292 and zAfterCross.zone4[1] == 1680,
+        "moveHUDZoneSlot swaps spells cleanly when dropped onto an occupied cross-zone slot")
+
+    check(p4.addon.setHUDZonePosition("zone3", -180, -120) == true
+        and p4.addon.getHUDZonePosition("zone3").x == -180,
+        "setHUDZonePosition / getHUDZonePosition persists independent zone drag coordinates")
+    p4.addon.resetHUDPosition()
+    check(p4.addon.getHUDZonePosition("zone3") == nil,
+        "resetHUDPosition clears detached zonePositions back to docked default")
+
+    p4.env.GetCursorInfo = function() return "macro", 1 end
+    p4.env.GetMacroSpell = function() return 23881 end
+    check(p4.addon.resolveCursorSpell() == 23881,
+        "resolveCursorSpell resolves spell ID from dragged Blizzard macro")
+
+    -- 4) Auto <=30s Self-Cast Class Buffs + THUD1 ba= roundtrip + smart external buff kind + OOC learner
+    check(p4.addon.DB.Get("hud", "buffAutoSelfShort", true) == true,
+        "buffAutoSelfShort defaults to true")
+    p4.addon.setAutoSelfShortBuffsEnabled(false)
+    check(p4.addon.DB.Get("hud", "buffAutoSelfShort") == false,
+        "setAutoSelfShortBuffsEnabled(false) updates setting cleanly")
+    local sOff = p4.addon.DB.ExportHUDString()
+    check(sOff:find("ba=0", 1, true) ~= nil, "THUD1 export encodes ba=0 when auto <=30s self buffs disabled")
+    p4.addon.setAutoSelfShortBuffsEnabled(true)
+    local sOn = p4.addon.DB.ExportHUDString()
+    check(sOn:find("ba=1", 1, true) ~= nil, "THUD1 export encodes ba=1 when auto <=30s self buffs enabled")
+    p4.addon.DB.ImportHUDString(sOff)
+    check(p4.addon.DB.Get("hud", "buffAutoSelfShort") == false,
+        "THUD1 import restores ba=0 accurately")
+    p4.addon.DB.ImportHUDString(sOn)
+    check(p4.addon.DB.Get("hud", "buffAutoSelfShort") == true,
+        "THUD1 import restores ba=1 accurately")
+
+    -- External buff manually added (Power Infusion 10060, unlearned by Warrior) defaults to "proc" (not "maintain")
+    local addExtOk = p4.addon.addBuffWatch(10060)
+    check(addExtOk == true and p4.addon.getBuffWatchKind(10060) == "proc",
+        "Manually added external buff (Power Infusion 10060) defaults to proc mode (no false missing cue)")
+
+    -- OOC learner learns <=30s self class buff (2565 Shield Block) and excludes >30s buff (6673 Battle Shout)
+    oocPlayerAuras = {
+        [1] = {spellId = 2565, name = "盾牌格挡", duration = 5, expirationTime = 1005, icon = 132110},
+        [2] = {spellId = 6673, name = "战斗怒吼", duration = 120, expirationTime = 1120, icon = 132333},
+    }
+    p4.fire("UNIT_AURA", "player")
+    local cache = p4.env.TigerHUDAccountDB.buffWatch and p4.env.TigerHUDAccountDB.buffWatch.autoCache
+    check(cache and cache.short and cache.short.WARRIOR and cache.short.WARRIOR[2565] == true,
+        "OOC learner caches <=30s player-cast class buff (2565) for combat auto-display")
+    check(cache and cache.long and cache.long.WARRIOR and cache.long.WARRIOR[6673] == true,
+        "OOC learner excludes >30s buff (6673) into long-buff exclusion cache")
 end
 
 -- =========================================================================

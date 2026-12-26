@@ -29,10 +29,19 @@ local MEDIA = toolbox.Media.BRONZE_DIR
 --   Zone 5 (Left-Bottom): Defensives / Survival (max 40px, min 28px, top at y=117   -> 5px below Player HP)
 --   Zone 6 (Right-Bottom):Control / Interrupt   (max 40px, min 28px, top at y=117   -> 5px below Target HP)
 local ACTION_ZONES = {
-    {key = "zone3", side = "left",  maxSize = 54, minSize = 32, anchor = "bottom", yRef = 59,  xBase = 15,  xShaman = -15},
-    {key = "zone4", side = "right", maxSize = 54, minSize = 32, anchor = "bottom", yRef = 59,  xBase = 419, xShaman = 449},
-    {key = "zone5", side = "left",  maxSize = 40, minSize = 28, anchor = "top",    yRef = 117, xBase = 15,  xShaman = -15},
-    {key = "zone6", side = "right", maxSize = 40, minSize = 28, anchor = "top",    yRef = 117, xBase = 419, xShaman = 449},
+    {key = "zone3", title = "核心循环", side = "left",  maxSize = 54, minSize = 32, anchor = "bottom", yRef = 59,  xBase = 15,  xShaman = -15},
+    {key = "zone4", title = "专精爆发", side = "right", maxSize = 54, minSize = 32, anchor = "bottom", yRef = 59,  xBase = 419, xShaman = 449},
+    {key = "zone5", title = "保命应急", side = "left",  maxSize = 40, minSize = 28, anchor = "top",    yRef = 117, xBase = 15,  xShaman = -15},
+    {key = "zone6", title = "控制打断", side = "right", maxSize = 40, minSize = 28, anchor = "top",    yRef = 117, xBase = 419, xShaman = 449},
+}
+
+local ZONE_TITLES = {
+    zone1 = "自身增益",
+    zone2 = "目标减益",
+    zone3 = "核心循环",
+    zone4 = "专精爆发",
+    zone5 = "保命应急",
+    zone6 = "控制打断",
 }
 
 local LEGACY_TO_ZONE = {
@@ -87,6 +96,20 @@ local function hasAnyLegacySlot(slots)
         if Safe.validID(slots[i]) then return true end
     end
     return false
+end
+
+local function filterPresetZone1(entries)
+    if type(entries) ~= "table" then return {} end
+    if DB and DB.Get("hud", "buffAutoSelfShort", true) == false then
+        return entries
+    end
+    local out = {}
+    for _, item in ipairs(entries) do
+        if type(item) == "table" and item.kind == "maintain" then
+            out[#out + 1] = item
+        end
+    end
+    return out
 end
 
 local function fillSpecFromPresets(spec, cls, specKey, filterLearned)
@@ -152,21 +175,23 @@ local function ensureActiveSpec(entry)
                         spec.zone2[#spec.zone2 + 1] = item.id
                     end
                 end
-                -- Also append learned proc buffs into Zone 1 while preserving existing buffWatch items
-                if type(toolbox.setBuffWatchFromPreset) == "function" and resolved.zone1 and #resolved.zone1 > 0 then
-                    pcall(toolbox.setBuffWatchFromPreset, resolved.zone1, true)
+                -- Also append learned buffs into Zone 1 while preserving existing buffWatch items
+                local z1Seed = filterPresetZone1(resolved.zone1)
+                if type(toolbox.setBuffWatchFromPreset) == "function" and #z1Seed > 0 then
+                    pcall(toolbox.setBuffWatchFromPreset, z1Seed, true)
                 end
             end
             spec.customized = true
         else
             -- Fresh character or first time in this spec: auto-populate learned-only spec presets
             local resolved = fillSpecFromPresets(spec, cls, specKey, filterLearned)
-            if resolved and resolved.zone1 and #resolved.zone1 > 0
+            local z1Seed = resolved and filterPresetZone1(resolved.zone1) or {}
+            if #z1Seed > 0
                 and type(toolbox.getBuffWatchList) == "function"
                 and type(toolbox.setBuffWatchFromPreset) == "function" then
                 local existingBuffs = Safe.call(toolbox.getBuffWatchList)
                 if type(existingBuffs) == "table" and #existingBuffs == 0 then
-                    pcall(toolbox.setBuffWatchFromPreset, resolved.zone1, false)
+                    pcall(toolbox.setBuffWatchFromPreset, z1Seed, false)
                 end
             end
         end
@@ -665,22 +690,11 @@ local function healthBar(parent, unit, x)
     hoverOverlay:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, 0)
     hoverOverlay:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
     hoverOverlay:SetColorTexture(1, 0.93, 0.72, 0.11)
-    button:SetScript("OnEnter", function(self)
-        if not GameTooltip or Safe.call(UnitExists, unit) ~= true then return end
-        if type(GameTooltip_SetDefaultAnchor) == "function" then
-            pcall(GameTooltip_SetDefaultAnchor, GameTooltip, self)
-        else
-            GameTooltip:SetOwner(self, unit == "player" and "ANCHOR_TOPLEFT" or "ANCHOR_TOPRIGHT")
-        end
-        if type(GameTooltip.SetUnit) == "function" then
-            pcall(GameTooltip.SetUnit, GameTooltip, unit)
-        end
-        GameTooltip:Show()
-    end)
+    button:SetScript("OnEnter", Safe.wrapScript("BronzeHUD.UnitEnter", function(self)
+        Safe.setUnitTooltip(self, unit, unit == "player" and "ANCHOR_TOPLEFT" or "ANCHOR_TOPRIGHT")
+    end))
     button:SetScript("OnLeave", function(self)
-        if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
-            GameTooltip:Hide()
-        end
+        Safe.hideTooltipIfOwned(self)
     end)
     if unit == "target" then RegisterUnitWatch(button) end
     bar.clickButton = button
@@ -1303,8 +1317,280 @@ local function refreshUsabilityAll(allowCoalesce)
     end
 end
 
+local function resolveCursorSpell()
+    if type(GetCursorInfo) ~= "function" then return nil end
+    local ok, kind, a, b, c = pcall(GetCursorInfo)
+    if not ok or not Safe.readable(kind) then return nil end
+    if kind == "spell" then
+        if Safe.validID(c) then return c end
+        if Safe.finite(a) and C_SpellBook and type(C_SpellBook.GetSpellBookItemInfo) == "function" then
+            local bank = (b == "pet" and Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Pet)
+                or (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+            local info = Safe.call2(C_SpellBook.GetSpellBookItemInfo, a, bank)
+            local sid = Safe.field(info, "spellID")
+            if Safe.validID(sid) then return sid end
+        end
+    elseif kind == "macro" and Safe.finite(a) and type(GetMacroSpell) == "function" then
+        local mOk, sid = pcall(GetMacroSpell, a)
+        if mOk and Safe.validID(sid) then return sid end
+    end
+    return nil
+end
+toolbox.resolveCursorSpell = resolveCursorSpell
+
+local function getSavedZonePos(zoneKey)
+    local cfg = character or currentData()
+    local zpos = cfg and cfg.zonePositions
+    if type(zpos) ~= "table" then return nil end
+    local entry = zpos[zoneKey]
+    if type(entry) == "table" and Safe.finite(entry.x) and Safe.finite(entry.y) then
+        return entry
+    end
+    return nil
+end
+
+local function setSavedZonePos(zoneKey, x, y)
+    local cfg = character or currentData()
+    if type(cfg) ~= "table" then return false end
+    if x == nil or y == nil then
+        if type(cfg.zonePositions) == "table" then
+            cfg.zonePositions[zoneKey] = nil
+        end
+        return true
+    end
+    if not Safe.finite(x) or not Safe.finite(y) then return false end
+    if type(cfg.zonePositions) ~= "table" then cfg.zonePositions = {} end
+    cfg.zonePositions[zoneKey] = {x = x, y = y}
+    return true
+end
+
+toolbox.getHUDZonePosition = getSavedZonePos
+toolbox.setHUDZonePosition = setSavedZonePos
+
+local function checkRawCurrentSpell(arg)
+    if not arg then return false end
+    local fn = (C_Spell and type(C_Spell.IsCurrentSpell) == "function" and C_Spell.IsCurrentSpell)
+        or (type(IsCurrentSpell) == "function" and IsCurrentSpell)
+    if not fn then return false end
+    local ok, val = pcall(fn, arg)
+    if ok then return val end
+    return false
+end
+
+local function setQueuedVisible(slot, qf, visible)
+    if slot._thQueuedState == visible then return end
+    slot._thQueuedState = visible
+    if visible then
+        Safe.setAlpha(qf, 1)
+        Safe.setShown(qf, true)
+    else
+        Safe.setAlpha(qf, 0)
+        Safe.setShown(qf, false)
+    end
+end
+
+local function applyQueuedSecretBool(slot, qf, val)
+    slot._thQueuedState = "secret"
+    Safe.setShown(qf, true)
+    if type(qf.SetAlphaFromBoolean) == "function" then
+        qf._thAlpha = nil
+        pcall(qf.SetAlphaFromBoolean, qf, val, 1, 0)
+    else
+        setQueuedVisible(slot, qf, false)
+    end
+end
+
+local function refreshQueued(slot, id)
+    if not slot or not slot.queuedFrame then return end
+    local qf = slot.queuedFrame
+    -- Exclude Auto Attack (6603) so melee swing toggle never looks stuck as a queued skill
+    if not id or id == 6603 then
+        setQueuedVisible(slot, qf, false)
+        return
+    end
+    local val = checkRawCurrentSpell(id)
+    if not Safe.readable(val) then
+        applyQueuedSecretBool(slot, qf, val)
+        return
+    end
+    if val == true then
+        setQueuedVisible(slot, qf, true)
+        return
+    end
+    if slot.queuedSpellName then
+        local nv = checkRawCurrentSpell(slot.queuedSpellName)
+        if not Safe.readable(nv) then
+            applyQueuedSecretBool(slot, qf, nv)
+            return
+        end
+        if nv == true then
+            setQueuedVisible(slot, qf, true)
+            return
+        end
+    end
+    local extra = slot.queuedExtraIDs
+    if extra then
+        for i = 1, #extra do
+            local rv = checkRawCurrentSpell(extra[i])
+            if not Safe.readable(rv) then
+                applyQueuedSecretBool(slot, qf, rv)
+                return
+            end
+            if rv == true then
+                setQueuedVisible(slot, qf, true)
+                return
+            end
+        end
+    end
+    setQueuedVisible(slot, qf, false)
+end
+
+local function refreshQueuedAll()
+    if not hud or not character or not hud:IsShown() then return end
+    for _, slot in ipairs(hud.slots) do
+        if slot.spellID or slot._thQueuedState ~= false then
+            refreshQueued(slot, slot.spellID)
+        end
+    end
+end
+
+local hudDragState, hudDragGhost
+
+local function ensureHUDDragGhost()
+    if hudDragGhost then return hudDragGhost end
+    local g = CreateFrame("Frame", "TigerHUDTileDragGhost", UIParent)
+    g:SetSize(38, 38)
+    g:SetFrameStrata("TOOLTIP")
+    g:EnableMouse(false)
+    local bg = g:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(); bg:SetColorTexture(0.05, 0.04, 0.03, 0.92)
+    local function edge(p1, p2, w, h)
+        local t = g:CreateTexture(nil, "BORDER")
+        t:SetColorTexture(1.0, 0.84, 0.26, 0.96)
+        t:SetPoint(p1); t:SetPoint(p2)
+        if w then t:SetWidth(w) end
+        if h then t:SetHeight(h) end
+    end
+    edge("TOPLEFT", "TOPRIGHT", nil, 1.5)
+    edge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1.5)
+    edge("TOPLEFT", "BOTTOMLEFT", 1.5, nil)
+    edge("TOPRIGHT", "BOTTOMRIGHT", 1.5, nil)
+    g.icon = g:CreateTexture(nil, "ARTWORK")
+    g.icon:SetPoint("TOPLEFT", 2, -2); g.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    g.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    g.tip = g:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    g.tip:SetPoint("TOP", g, "BOTTOM", 0, -3)
+    g.tip:SetShadowColor(0, 0, 0, 1); g.tip:SetShadowOffset(1, -1)
+    g.tip:SetTextColor(1.0, 0.88, 0.42)
+    g:Hide()
+    hudDragGhost = g
+    return g
+end
+
+local function positionHUDDragGhost(g)
+    if not g or type(GetCursorPosition) ~= "function" then return end
+    local cx, cy = Safe.call2(GetCursorPosition)
+    local sc = UIParent and Safe.call(UIParent.GetEffectiveScale, UIParent) or 1
+    if not Safe.finite(sc) or sc <= 0 then sc = 1 end
+    if Safe.finite(cx) and Safe.finite(cy) then
+        g:ClearAllPoints()
+        g:SetPoint("CENTER", UIParent, "BOTTOMLEFT", cx / sc, cy / sc)
+    end
+end
+
+local function cancelHUDDrag()
+    if hudDragState and hudDragState.slot and hudDragState.slot.icon then
+        pcall(hudDragState.slot.icon.SetAlpha, hudDragState.slot.icon, 1)
+    end
+    hudDragState = nil
+    if hudDragGhost then
+        hudDragGhost:SetScript("OnUpdate", nil)
+        hudDragGhost:Hide()
+    end
+end
+
+local function startHUDDrag(slotObj)
+    if Safe.inCombat() or unlocked or not slotObj or not slotObj.spellID then return end
+    cancelHUDDrag()
+    Safe.hideTooltipIfOwned(slotObj.button)
+    local g = ensureHUDDragGhost()
+    local nm, tex = ClassInfo.spellInfo(slotObj.spellID)
+    local iconTex = ClassInfo.spellTexture(slotObj.spellID) or tex
+    g.icon:SetTexture((Safe.readable(iconTex) and (type(iconTex) == "number" or type(iconTex) == "string"))
+        and iconTex or "Interface\\Icons\\INV_Misc_QuestionMark")
+    g.tip:SetText(nm or "")
+    hudDragState = {
+        slot = slotObj,
+        zoneKey = slotObj.zoneKey,
+        zoneIndex = slotObj.zoneIndex,
+        spellID = slotObj.spellID,
+        spellName = nm,
+    }
+    if slotObj.icon then pcall(slotObj.icon.SetAlpha, slotObj.icon, 0.35) end
+    positionHUDDragGhost(g)
+    g:Show()
+    g:SetScript("OnUpdate", function(self)
+        if Safe.inCombat() or not hudDragState then cancelHUDDrag(); return end
+        positionHUDDragGhost(self)
+    end)
+end
+
+local function finishHUDDrag(slotObj)
+    local state = hudDragState
+    cancelHUDDrag()
+    if not state or state.slot ~= slotObj or Safe.inCombat() or not hud then return end
+
+    for _, targetSlot in ipairs(hud.slots) do
+        if targetSlot.button:IsShown() and targetSlot.button:IsMouseOver() then
+            if targetSlot ~= slotObj then
+                toolbox.moveHUDZoneSlot(state.zoneKey, state.zoneIndex, targetSlot.zoneKey, targetSlot.zoneIndex)
+            end
+            return
+        end
+    end
+
+    if hud.zoneFrames then
+        for zk, zf in pairs(hud.zoneFrames) do
+            if zf:IsShown() and zf:IsMouseOver() then
+                if zk ~= state.zoneKey then
+                    toolbox.moveHUDZoneSlot(state.zoneKey, state.zoneIndex, zk, nil)
+                end
+                return
+            end
+        end
+    end
+
+    if not hud:IsMouseOver() then
+        local ok = toolbox.setHUDZoneSlot(state.zoneKey, state.zoneIndex, nil)
+        if ok and DEFAULT_CHAT_FRAME and type(DEFAULT_CHAT_FRAME.AddMessage) == "function" then
+            DEFAULT_CHAT_FRAME:AddMessage("|cffffcc44TigerHUD:|r 已从技能栏移除「" .. (state.spellName or tostring(state.spellID)) .. "」")
+        end
+    end
+end
+
 local function setSlot(slot, id)
     slot.spellID = id
+    if slot.queuedCacheID ~= id then
+        slot.queuedCacheID = id
+        slot.queuedSpellName = nil
+        slot.queuedExtraIDs = nil
+        if id then
+            local nm = select(1, ClassInfo.spellInfo(id))
+            if Safe.readable(nm) and type(nm) == "string" and nm ~= "" then
+                slot.queuedSpellName = nm
+            end
+            if TalentSpecs and type(TalentSpecs.GetAllAuraIDs) == "function" then
+                local all = TalentSpecs.GetAllAuraIDs(id, slot.queuedSpellName)
+                if type(all) == "table" then
+                    local list = {}
+                    for sid in pairs(all) do
+                        if Safe.validID(sid) and sid ~= id then list[#list + 1] = sid end
+                    end
+                    if #list > 0 then slot.queuedExtraIDs = list end
+                end
+            end
+        end
+    end
     slot.button:SetAttribute("type1", id and "spell" or nil)
     slot.button:SetAttribute("spell1", id)
     if id then
@@ -1314,6 +1600,7 @@ local function setSlot(slot, id)
     end
     refreshCooldown(slot, id)
     refreshUsability(slot, id)
+    refreshQueued(slot, id)
     if id then slot.button:Show() else slot.button:Hide() end
 end
 
@@ -1321,6 +1608,7 @@ local function createSkillTile(frame, defaultSize)
     local tile = CreateFrame("Button", nil, frame, "SecureActionButtonTemplate")
     tile:SetSize(defaultSize, defaultSize)
     tile:RegisterForClicks("AnyUp", "AnyDown")
+    tile:RegisterForDrag("LeftButton")
     local empty = tile:CreateTexture(nil, "BACKGROUND")
     empty:SetAllPoints(); empty:SetTexture(MEDIA .. "SlotEmpty.tga")
     local flatBorder = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -1346,6 +1634,38 @@ local function createSkillTile(frame, defaultSize)
     local cooldown = CreateFrame("Cooldown", nil, tile, "CooldownFrameTemplate")
     cooldown:SetAllPoints(icon); cooldown:SetDrawEdge(false)
     cooldown:SetHideCountdownNumbers(false); cooldown:EnableMouse(false)
+
+    -- Queued / Active-Current Spell Highlight (Heroic Strike, Cleave, Maul, Raptor Strike, active casts):
+    -- Visually distinct from RotationAdvisor outer breathing glow: Blizzard-style crisp golden active press frame.
+    local queuedFrame = CreateFrame("Frame", nil, tile)
+    queuedFrame:SetAllPoints(tile)
+    queuedFrame:EnableMouse(false)
+    if type(tile.GetFrameLevel) == "function" then
+        queuedFrame:SetFrameLevel(tile:GetFrameLevel() + 3)
+    end
+    local qSheen = queuedFrame:CreateTexture(nil, "ARTWORK")
+    qSheen:SetPoint("TOPLEFT", 2, -2); qSheen:SetPoint("BOTTOMRIGHT", -2, 2)
+    qSheen:SetBlendMode("ADD")
+    qSheen:SetColorTexture(1.0, 0.84, 0.22, 0.26)
+    local qGlow = queuedFrame:CreateTexture(nil, "OVERLAY", nil, 1)
+    qGlow:SetPoint("TOPLEFT", -2, 2); qGlow:SetPoint("BOTTOMRIGHT", 2, -2)
+    qGlow:SetTexture("Interface\\Buttons\\CheckButtonHilight")
+    qGlow:SetBlendMode("ADD")
+    qGlow:SetVertexColor(1.0, 0.88, 0.28, 0.92)
+    local function qEdge(p1, p2, w, h)
+        local t = queuedFrame:CreateTexture(nil, "OVERLAY", nil, 2)
+        t:SetColorTexture(1.0, 0.92, 0.32, 0.98)
+        t:SetPoint(p1, queuedFrame, p1, 0, 0)
+        t:SetPoint(p2, queuedFrame, p2, 0, 0)
+        if w then t:SetWidth(w) end
+        if h then t:SetHeight(h) end
+    end
+    qEdge("TOPLEFT", "TOPRIGHT", nil, 2)
+    qEdge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 2)
+    qEdge("TOPLEFT", "BOTTOMLEFT", 2, nil)
+    qEdge("TOPRIGHT", "BOTTOMRIGHT", 2, nil)
+    queuedFrame:SetAlpha(0)
+    queuedFrame:Hide()
 
     local readyFlash, flashTex
     pcall(function()
@@ -1377,6 +1697,8 @@ local function createSkillTile(frame, defaultSize)
         cooldown = cooldown,
         hotkey = hotkey,
         keyPressed = keyPressed,
+        queuedFrame = queuedFrame,
+        _thQueuedState = false,
         readyFlash = readyFlash,
         flashTex = flashTex,
         spellID = nil,
@@ -1389,13 +1711,28 @@ local function createSkillTile(frame, defaultSize)
             end)
         end
     end
-    tile:SetScript("OnEnter", function(self)
-        if not slotObj.spellID or not GameTooltip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        if type(GameTooltip.SetSpellByID) == "function" then GameTooltip:SetSpellByID(slotObj.spellID) end
-        GameTooltip:Show()
-    end)
-    tile:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    tile:SetScript("OnReceiveDrag", Safe.wrapScript("BronzeHUD.SlotReceiveDrag", function()
+        if Safe.inCombat() then return end
+        local id = resolveCursorSpell()
+        if not id then return end
+        if type(ClearCursor) == "function" then pcall(ClearCursor) end
+        toolbox.setHUDZoneSlot(slotObj.zoneKey, slotObj.zoneIndex, id)
+    end))
+    tile:SetScript("OnDragStart", Safe.wrapScript("BronzeHUD.SlotDragStart", function()
+        if Safe.inCombat() or unlocked or not slotObj.spellID then return end
+        if type(IsShiftKeyDown) ~= "function" or not IsShiftKeyDown() then return end
+        startHUDDrag(slotObj)
+    end))
+    tile:SetScript("OnDragStop", Safe.wrapScript("BronzeHUD.SlotDragStop", function()
+        if hudDragState and hudDragState.slot == slotObj then
+            finishHUDDrag(slotObj)
+        end
+    end))
+    tile:SetScript("OnEnter", Safe.wrapScript("BronzeHUD.SlotEnter", function(self)
+        if not slotObj.spellID then return end
+        Safe.setSpellTooltip(self, slotObj.spellID, "ANCHOR_TOP")
+    end))
+    tile:SetScript("OnLeave", function(self) Safe.hideTooltipIfOwned(self) end)
     tile:Hide()
     return slotObj
 end
@@ -1438,6 +1775,87 @@ local function applyTileStyle(slot, style, clickThrough)
     slot.button:EnableMouse(not clickThrough)
 end
 
+local function updateZoneHandles()
+    if not hud or not hud.zoneFrames then return end
+    for _, def in ipairs(ACTION_ZONES) do
+        local zf = hud.zoneFrames[def.key]
+        if zf and zf.handle then
+            local show = unlocked and isZoneEnabled(def.key)
+                and ((zf.activeCount or 0) > 0 or getSavedZonePos(def.key) ~= nil)
+            zf.handle:SetShown(show)
+        end
+    end
+end
+
+local function layoutZoneFrame(zf, ids, btnStyle, clickThrough, hudScale, dockedRect, detachedSize, detachedGap)
+    if not zf then return end
+    local count = #ids
+    zf.activeCount = count
+    local tiles = hud.zoneSlots[zf.zoneKey]
+    local pos = getSavedZonePos(zf.zoneKey)
+    local sc = (Safe.finite(hudScale) and hudScale > 0) and hudScale or 1
+
+    if count == 0 then
+        for i = 1, MAX_PER_ZONE do
+            local slot = tiles[i]
+            applyTileStyle(slot, btnStyle, clickThrough)
+            setSlot(slot, nil)
+        end
+        if pos then
+            zf:ClearAllPoints()
+            zf:SetSize(88, 24)
+            zf:SetPoint("CENTER", UIParent, "CENTER", pos.x / sc, pos.y / sc)
+            zf:Show()
+        else
+            zf:Hide()
+        end
+        return
+    end
+
+    zf:Show()
+    local size, tileOffsets
+    if pos then
+        size = detachedSize
+        local gap = detachedGap or 3
+        local w = count * size + (count - 1) * gap
+        zf:ClearAllPoints()
+        zf:SetSize(math.max(w, 24), size)
+        zf:SetPoint("CENTER", UIParent, "CENTER", pos.x / sc, pos.y / sc)
+        tileOffsets = {}
+        for i = 1, count do
+            tileOffsets[i] = (i - 1) * (size + gap)
+        end
+    else
+        size = dockedRect.size
+        local minX = dockedRect.positions[1]
+        local maxX = dockedRect.positions[count] + size
+        local w = math.max(size, maxX - minX)
+        zf:ClearAllPoints()
+        zf:SetSize(w, size)
+        zf:SetPoint("TOPLEFT", hud, "TOPLEFT", minX, -dockedRect.y)
+        tileOffsets = {}
+        for i = 1, count do
+            tileOffsets[i] = dockedRect.positions[i] - minX
+        end
+    end
+
+    for i = 1, MAX_PER_ZONE do
+        local slot = tiles[i]
+        applyTileStyle(slot, btnStyle, clickThrough)
+        local id = ids[i]
+        if id then
+            slot.button:SetSize(size, size)
+            slot.button:ClearAllPoints()
+            slot.button:SetPoint("TOPLEFT", zf, "TOPLEFT", tileOffsets[i], 0)
+            slot.hotkey:SetSize(math.max(12, size - 4), 10)
+            if slot.flashTex then slot.flashTex:SetSize(size * 1.3, size * 1.3) end
+            setSlot(slot, id)
+        else
+            setSlot(slot, nil)
+        end
+    end
+end
+
 -- Dual-Mode Layout Engine (OOC only):
 --   "fullBronze":  Classic 720x205 Bronze Combat HUD anchored to 286px Player/Target HP bars.
 --   "monitorOnly": Lulu / Luxthos WA style stacked combat block (Resource Bar + Linear Swing Bar
@@ -1458,8 +1876,9 @@ local function layoutZones()
     local showCast = DB and DB.Get("hud", "showCastbars", true) ~= false
     local showExtras = DB and DB.Get("hud", "showTargetExtras", true) ~= false
 
+    local clampedScale = 1.0
     if Safe.finite(scale) then
-        local clampedScale = math.max(0.70, math.min(1.40, scale))
+        clampedScale = math.max(0.70, math.min(1.40, scale))
         hud:SetScale(clampedScale)
         if not dragging then
             hud:ClearAllPoints()
@@ -1502,34 +1921,17 @@ local function layoutZones()
         -- Primary Row: Zone 3 (Core Rotation) | 8px divider | Zone 4 (Spec/Burst)
         local z3 = isZoneEnabled("zone3") and sanitizeZoneList(spec.zone3) or {}
         local z4 = isZoneEnabled("zone4") and sanitizeZoneList(spec.zone4) or {}
-        local pSize, pLeft, pRight, pDivX = computeMonitorRowLayout(#z3, #z4, monW, 46, 26, 3, 8)
+        local z3Docked = (getSavedZonePos("zone3") == nil)
+        local z4Docked = (getSavedZonePos("zone4") == nil)
+        local pSize, pLeft, pRight, pDivX = computeMonitorRowLayout(
+            z3Docked and #z3 or 0, z4Docked and #z4 or 0, monW, 46, 26, 3, 8)
         local primaryY = curY
-        for i = 1, MAX_PER_ZONE do
-            local s3 = hud.zoneSlots.zone3[i]
-            applyTileStyle(s3, btnStyle, clickThrough)
-            if z3[i] then
-                s3.button:SetSize(pSize, pSize)
-                s3.button:ClearAllPoints()
-                s3.button:SetPoint("TOPLEFT", hud, "TOPLEFT", pLeft[i], -primaryY)
-                s3.hotkey:SetSize(math.max(12, pSize - 4), 10)
-                if s3.flashTex then s3.flashTex:SetSize(pSize * 1.3, pSize * 1.3) end
-                setSlot(s3, z3[i])
-            else
-                setSlot(s3, nil)
-            end
-            local s4 = hud.zoneSlots.zone4[i]
-            applyTileStyle(s4, btnStyle, clickThrough)
-            if z4[i] then
-                s4.button:SetSize(pSize, pSize)
-                s4.button:ClearAllPoints()
-                s4.button:SetPoint("TOPLEFT", hud, "TOPLEFT", pRight[i], -primaryY)
-                s4.hotkey:SetSize(math.max(12, pSize - 4), 10)
-                if s4.flashTex then s4.flashTex:SetSize(pSize * 1.3, pSize * 1.3) end
-                setSlot(s4, z4[i])
-            else
-                setSlot(s4, nil)
-            end
-        end
+        local z3DetSize = (#z3 > 0) and select(1, computeMonitorRowLayout(#z3, 0, monW, 46, 26, 3, 8)) or 46
+        local z4DetSize = (#z4 > 0) and select(1, computeMonitorRowLayout(#z4, 0, monW, 46, 26, 3, 8)) or 46
+        layoutZoneFrame(hud.zoneFrames.zone3, z3, btnStyle, clickThrough, clampedScale,
+            {size = pSize, y = primaryY, positions = pLeft}, z3DetSize, 3)
+        layoutZoneFrame(hud.zoneFrames.zone4, z4, btnStyle, clickThrough, clampedScale,
+            {size = pSize, y = primaryY, positions = pRight}, z4DetSize, 3)
         if hud.primaryDivider then
             if pDivX then
                 hud.primaryDivider:ClearAllPoints()
@@ -1540,39 +1942,22 @@ local function layoutZones()
                 hud.primaryDivider:Hide()
             end
         end
-        if #z3 > 0 or #z4 > 0 then curY = primaryY + pSize + 5 end
+        if (z3Docked and #z3 > 0) or (z4Docked and #z4 > 0) then curY = primaryY + pSize + 5 end
 
         -- Secondary Row: Zone 5 (Defensives) | 8px divider | Zone 6 (Control/Interrupts)
         local z5 = isZoneEnabled("zone5") and sanitizeZoneList(spec.zone5) or {}
         local z6 = isZoneEnabled("zone6") and sanitizeZoneList(spec.zone6) or {}
-        local sSize, sLeft, sRight, sDivX = computeMonitorRowLayout(#z5, #z6, monW, 34, 22, 3, 8)
+        local z5Docked = (getSavedZonePos("zone5") == nil)
+        local z6Docked = (getSavedZonePos("zone6") == nil)
+        local sSize, sLeft, sRight, sDivX = computeMonitorRowLayout(
+            z5Docked and #z5 or 0, z6Docked and #z6 or 0, monW, 34, 22, 3, 8)
         local secondaryY = curY
-        for i = 1, MAX_PER_ZONE do
-            local s5 = hud.zoneSlots.zone5[i]
-            applyTileStyle(s5, btnStyle, clickThrough)
-            if z5[i] then
-                s5.button:SetSize(sSize, sSize)
-                s5.button:ClearAllPoints()
-                s5.button:SetPoint("TOPLEFT", hud, "TOPLEFT", sLeft[i], -secondaryY)
-                s5.hotkey:SetSize(math.max(12, sSize - 4), 10)
-                if s5.flashTex then s5.flashTex:SetSize(sSize * 1.3, sSize * 1.3) end
-                setSlot(s5, z5[i])
-            else
-                setSlot(s5, nil)
-            end
-            local s6 = hud.zoneSlots.zone6[i]
-            applyTileStyle(s6, btnStyle, clickThrough)
-            if z6[i] then
-                s6.button:SetSize(sSize, sSize)
-                s6.button:ClearAllPoints()
-                s6.button:SetPoint("TOPLEFT", hud, "TOPLEFT", sRight[i], -secondaryY)
-                s6.hotkey:SetSize(math.max(12, sSize - 4), 10)
-                if s6.flashTex then s6.flashTex:SetSize(sSize * 1.3, sSize * 1.3) end
-                setSlot(s6, z6[i])
-            else
-                setSlot(s6, nil)
-            end
-        end
+        local z5DetSize = (#z5 > 0) and select(1, computeMonitorRowLayout(#z5, 0, monW, 34, 22, 3, 8)) or 34
+        local z6DetSize = (#z6 > 0) and select(1, computeMonitorRowLayout(#z6, 0, monW, 34, 22, 3, 8)) or 34
+        layoutZoneFrame(hud.zoneFrames.zone5, z5, btnStyle, clickThrough, clampedScale,
+            {size = sSize, y = secondaryY, positions = sLeft}, z5DetSize, 3)
+        layoutZoneFrame(hud.zoneFrames.zone6, z6, btnStyle, clickThrough, clampedScale,
+            {size = sSize, y = secondaryY, positions = sRight}, z6DetSize, 3)
         if hud.secondaryDivider then
             if sDivX then
                 hud.secondaryDivider:ClearAllPoints()
@@ -1583,7 +1968,7 @@ local function layoutZones()
                 hud.secondaryDivider:Hide()
             end
         end
-        if #z5 > 0 or #z6 > 0 then curY = secondaryY + sSize + 2 end
+        if (z5Docked and #z5 > 0) or (z6Docked and #z6 > 0) then curY = secondaryY + sSize + 2 end
 
         hud:SetSize(monW, math.max(96, curY))
         if hud.handle then
@@ -1605,30 +1990,16 @@ local function layoutZones()
 
         for _, def in ipairs(ACTION_ZONES) do
             local ids = isZoneEnabled(def.key) and sanitizeZoneList(spec[def.key]) or {}
-            local tiles = hud.zoneSlots[def.key]
             local zoneX = isShaman and def.xShaman or def.xBase
-            local size, _, positions = TalentSpecs.ComputeZoneLayout(
+            local size, gap, positions = TalentSpecs.ComputeZoneLayout(
                 #ids, def.maxSize, def.minSize, align, def.side, zoneX, TalentSpecs.ZONE_WIDTH)
             local y = (def.anchor == "bottom") and (def.yRef - size) or def.yRef
-
-            for i = 1, MAX_PER_ZONE do
-                local slot = tiles[i]
-                applyTileStyle(slot, btnStyle, clickThrough)
-                local id = ids[i]
-                if id then
-                    slot.button:SetSize(size, size)
-                    slot.button:ClearAllPoints()
-                    slot.button:SetPoint("TOPLEFT", hud, "TOPLEFT", positions[i], -y)
-                    slot.hotkey:SetSize(math.max(12, size - 6), 10)
-                    if slot.flashTex then slot.flashTex:SetSize(size * 1.3, size * 1.3) end
-                    setSlot(slot, id)
-                else
-                    setSlot(slot, nil)
-                end
-            end
+            layoutZoneFrame(hud.zoneFrames[def.key], ids, btnStyle, clickThrough, clampedScale,
+                {size = size, y = y, positions = positions}, size, gap or 4)
         end
     end
 
+    updateZoneHandles()
     KeyBindings.markDirty()
     ClassPlugins.DispatchModeChanged(hud, mode)
     if RotationAdvisor and type(RotationAdvisor.RefreshControls) == "function" then
@@ -1662,6 +2033,97 @@ local function finishDrag(frame)
         end
         character.x, character.y = dx, dy
     end
+end
+
+local function finishZoneDrag(zf)
+    if not zf then return end
+    zf:StopMovingOrSizing()
+    zf.dragging = false
+    local x, y = zf:GetCenter()
+    local px, py = UIParent:GetCenter()
+    local fs = Safe.call(zf.GetEffectiveScale, zf)
+    local us = UIParent and Safe.call(UIParent.GetEffectiveScale, UIParent)
+    local ratio = (Safe.finite(fs) and Safe.finite(us) and fs > 0 and us > 0) and (fs / us)
+        or (hud and Safe.call(hud.GetScale, hud)) or 1
+    if not Safe.finite(ratio) or ratio <= 0 then ratio = 1 end
+    if Safe.finite(x) and Safe.finite(y) and Safe.finite(px) and Safe.finite(py) then
+        setSavedZonePos(zf.zoneKey, x * ratio - px, y * ratio - py)
+        if not Safe.inCombat() then layoutZones() end
+    end
+end
+
+local function stopAllZoneDrags()
+    if not hud or not hud.zoneFrames then return end
+    for _, def in ipairs(ACTION_ZONES) do
+        local zf = hud.zoneFrames[def.key]
+        if zf and zf.dragging then
+            if not Safe.inCombat() then
+                pcall(finishZoneDrag, zf)
+            else
+                pcall(zf.StopMovingOrSizing, zf)
+                zf.dragging = false
+            end
+        end
+    end
+end
+
+local function createZoneContainer(parent, def)
+    local zf = CreateFrame("Frame", "TigerHUDZone_" .. def.key, parent)
+    zf:SetSize(286, def.maxSize)
+    zf:SetMovable(true)
+    zf:SetClampedToScreen(true)
+    zf:EnableMouse(false)
+    zf.zoneKey = def.key
+    zf.title = def.title
+    zf.activeCount = 0
+
+    local h = CreateFrame("Frame", nil, zf)
+    h:SetAllPoints(zf)
+    if type(zf.GetFrameLevel) == "function" then
+        h:SetFrameLevel(zf:GetFrameLevel() + 14)
+    end
+    h:EnableMouse(true)
+    h:RegisterForDrag("LeftButton")
+    background(h, 0.14, 0.10, 0.06, 0.84)
+    local function hEdge(p1, p2, w, ht)
+        local t = h:CreateTexture(nil, "BORDER")
+        t:SetColorTexture(0.92, 0.74, 0.30, 0.90)
+        t:SetPoint(p1); t:SetPoint(p2)
+        if w then t:SetWidth(w) end
+        if ht then t:SetHeight(ht) end
+    end
+    hEdge("TOPLEFT", "TOPRIGHT", nil, 1)
+    hEdge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
+    hEdge("TOPLEFT", "BOTTOMLEFT", 1, nil)
+    hEdge("TOPRIGHT", "BOTTOMRIGHT", 1, nil)
+    local label = font(h, "GameFontNormalSmall")
+    label:SetPoint("CENTER")
+    label:SetText(def.title)
+    h:SetScript("OnDragStart", function()
+        if not Safe.inCombat() and unlocked then zf:StartMoving(); zf.dragging = true end
+    end)
+    h:SetScript("OnDragStop", function()
+        if zf.dragging then finishZoneDrag(zf) end
+    end)
+    h:SetScript("OnMouseUp", function(_, btn)
+        if btn == "RightButton" and unlocked and not Safe.inCombat() then
+            setSavedZonePos(def.key, nil, nil)
+            layoutZones()
+        end
+    end)
+    h:SetScript("OnEnter", Safe.wrapScript("BronzeHUD.ZoneHandleEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(def.title, 1.0, 0.84, 0.32)
+            GameTooltip:AddLine("左键拖动：独立移动该技能组", 0.92, 0.90, 0.84)
+            GameTooltip:AddLine("右键点击：复位回默认位置", 0.74, 0.70, 0.62)
+            GameTooltip:Show()
+        end
+    end))
+    h:SetScript("OnLeave", function(self) Safe.hideTooltipIfOwned(self) end)
+    h:Hide()
+    zf.handle = h
+    return zf
 end
 
 local function createHUD()
@@ -1748,19 +2210,23 @@ local function createHUD()
         RotationAdvisor.AttachHUDControls(frame, frame.primary)
     end
 
-    -- Pre-allocate 4 dynamic action zones (Zones 3, 4, 5, 6), 8 secure tiles each (32 total)
+    -- Pre-allocate 4 movable dynamic action zones (Zones 3, 4, 5, 6), 8 secure tiles each (32 total)
+    frame.zoneFrames = {}
     frame.zoneSlots = {}
     frame.slots = {}
     for _, def in ipairs(ACTION_ZONES) do
+        local zf = createZoneContainer(frame, def)
+        frame.zoneFrames[def.key] = zf
         frame.zoneSlots[def.key] = {}
         for i = 1, MAX_PER_ZONE do
-            local slot = createSkillTile(frame, def.maxSize)
+            local slot = createSkillTile(zf, def.maxSize)
             slot.zoneKey = def.key
             slot.zoneIndex = i
             frame.zoneSlots[def.key][i] = slot
             frame.slots[#frame.slots + 1] = slot
         end
     end
+    frame:SetScript("OnHide", cancelHUDDrag)
 
     frame.handle = CreateFrame("Frame", nil, frame)
     frame.handle:SetSize(190, 22)
@@ -1828,7 +2294,7 @@ local function ensureHUD()
     if not character.enabled then hud:Hide() end
     KeyBindings.markDirty()
     KeyBindings.installHooks(getKeyState)
-    refreshVitals(); refreshCooldowns(); refreshUsabilityAll()
+    refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshQueuedAll()
     if syncHUDTicker then syncHUDTicker() end
     return true
 end
@@ -1898,6 +2364,140 @@ function toolbox.setHUDZoneSlot(zoneKey, index, spellID)
     return true
 end
 
+local function isValidZoneKey(zoneKey)
+    return zoneKey == "zone1" or zoneKey == "zone2" or zoneKey == "zone3"
+        or zoneKey == "zone4" or zoneKey == "zone5" or zoneKey == "zone6"
+end
+
+function toolbox.swapHUDZoneSlots(zoneKey, fromIdx, toIdx)
+    if Safe.inCombat() then return false, "战斗中无法调整技能顺序" end
+    if not isValidZoneKey(zoneKey) then return false, "分组无效" end
+    if not Safe.finite(fromIdx) or fromIdx ~= math.floor(fromIdx) or fromIdx < 1 or fromIdx > MAX_PER_ZONE
+        or not Safe.finite(toIdx) or toIdx ~= math.floor(toIdx) or toIdx < 1 or toIdx > MAX_PER_ZONE then
+        return false, "槽位无效"
+    end
+    if fromIdx == toIdx then return true end
+    if zoneKey == "zone1" then
+        if type(toolbox.swapBuffWatchSlots) ~= "function" then return false, "增益模块不可用" end
+        local ok, reason = toolbox.swapBuffWatchSlots(fromIdx, toIdx)
+        if ok then notify() end
+        return ok, reason
+    end
+    local config, err = currentData()
+    if not config then return false, err end
+    local spec = ensureActiveSpec(config)
+    if not spec then return false, "专精数据暂不可用" end
+    local list = sanitizeZoneList(spec[zoneKey])
+    if fromIdx > #list then return false, "源槽位为空" end
+    if toIdx <= #list then
+        list[fromIdx], list[toIdx] = list[toIdx], list[fromIdx]
+    else
+        local moved = table.remove(list, fromIdx)
+        list[#list + 1] = moved
+    end
+    spec[zoneKey] = sanitizeZoneList(list)
+    spec.customized = true
+    syncLegacyMirror(config, spec)
+    if hud then layoutZones() end
+    notify()
+    return true
+end
+
+function toolbox.moveHUDZoneSlot(fromZone, fromIdx, toZone, toIdx)
+    if Safe.inCombat() then return false, "战斗中无法调整技能" end
+    if not isValidZoneKey(fromZone) or not isValidZoneKey(toZone) then return false, "分组无效" end
+    if not Safe.finite(fromIdx) or fromIdx ~= math.floor(fromIdx) or fromIdx < 1 or fromIdx > MAX_PER_ZONE then
+        return false, "源槽位无效"
+    end
+    if toIdx ~= nil and (not Safe.finite(toIdx) or toIdx ~= math.floor(toIdx) or toIdx < 1 or toIdx > MAX_PER_ZONE) then
+        return false, "目标槽位无效"
+    end
+    if fromZone == toZone then
+        if toIdx == nil or toIdx == fromIdx then return true end
+        return toolbox.swapHUDZoneSlots(fromZone, fromIdx, toIdx)
+    end
+    local config, err = currentData()
+    if not config then return false, err end
+    local spec = ensureActiveSpec(config)
+    if not spec then return false, "专精数据暂不可用" end
+
+    local function readZone(zk)
+        if zk == "zone1" then
+            return (type(toolbox.getBuffWatchList) == "function" and Safe.call(toolbox.getBuffWatchList)) or {}
+        end
+        return sanitizeZoneList(spec[zk])
+    end
+
+    local srcList = readZone(fromZone)
+    local srcID = srcList[fromIdx]
+    if not Safe.validID(srcID) then return false, "源槽位为空" end
+
+    local dstList = readZone(toZone)
+    local dstID = (toIdx ~= nil) and dstList[toIdx] or nil
+    local srcName = select(1, ClassInfo.spellInfo(srcID)) or ("#" .. tostring(srcID))
+    local dstTitle = ZONE_TITLES[toZone] or toZone
+
+    if Safe.validID(dstID) and toIdx ~= nil then
+        if fromZone == "zone1" then
+            if type(toolbox.setBuffWatchSlot) ~= "function" then return false, "增益模块不可用" end
+            local ok, why = toolbox.setBuffWatchSlot(fromIdx, dstID)
+            if not ok then return false, why end
+        else
+            srcList[fromIdx] = dstID
+            spec[fromZone] = sanitizeZoneList(srcList)
+        end
+        if toZone == "zone1" then
+            if type(toolbox.setBuffWatchSlot) ~= "function" then return false, "增益模块不可用" end
+            local ok, why = toolbox.setBuffWatchSlot(toIdx, srcID)
+            if not ok then return false, why end
+        else
+            dstList[toIdx] = srcID
+            spec[toZone] = sanitizeZoneList(dstList)
+        end
+        spec.customized = true
+        syncLegacyMirror(config, spec)
+        if hud then layoutZones() end
+        notify()
+        return true, "已交换至「" .. dstTitle .. "」"
+    end
+
+    local alreadyInDst = false
+    for _, existing in ipairs(dstList) do
+        if existing == srcID then alreadyInDst = true; break end
+    end
+    if not alreadyInDst and #dstList >= MAX_PER_ZONE then
+        return false, "「" .. dstTitle .. "」已满（最多 " .. MAX_PER_ZONE .. " 个）"
+    end
+
+    if toZone == "zone1" then
+        if not alreadyInDst then
+            if type(toolbox.addBuffWatch) ~= "function" then return false, "增益模块不可用" end
+            local ok, why = toolbox.addBuffWatch(srcID)
+            if not ok and why ~= "已添加" then return false, why end
+        end
+    else
+        if not alreadyInDst then
+            dstList[#dstList + 1] = srcID
+            spec[toZone] = sanitizeZoneList(dstList)
+        end
+    end
+
+    if fromZone == "zone1" then
+        if type(toolbox.setBuffWatchSlot) == "function" then
+            toolbox.setBuffWatchSlot(fromIdx, nil)
+        end
+    else
+        table.remove(srcList, fromIdx)
+        spec[fromZone] = sanitizeZoneList(srcList)
+    end
+
+    spec.customized = true
+    syncLegacyMirror(config, spec)
+    if hud then layoutZones() end
+    notify()
+    return true, string.format("已将「%s」移至「%s」", srcName, dstTitle)
+end
+
 -- Legacy 16-slot setter preserved 100% for backwards compatibility & existing tests.
 function toolbox.setHUDSlot(index, spellID)
     if Safe.inCombat() then return false, "战斗中无法修改技能" end
@@ -1941,7 +2541,7 @@ function toolbox.applySpecPresetToHUD()
     spec.customized = false
     syncLegacyMirror(config, spec)
     if resolved and resolved.zone1 and type(toolbox.setBuffWatchFromPreset) == "function" then
-        pcall(toolbox.setBuffWatchFromPreset, resolved.zone1, false)
+        pcall(toolbox.setBuffWatchFromPreset, filterPresetZone1(resolved.zone1), false)
     end
     if hud then
         layoutZones()
@@ -1977,15 +2577,17 @@ function toolbox.setHUDEnabled(value)
         hud:Show()
         layoutZones()
     else
+        cancelHUDDrag()
+        stopAllZoneDrags()
         if dragging then finishDrag(hud) end
         KeyBindings.clear(hud)
-        unlocked = false; hud.handle:Hide(); hud:Hide()
+        unlocked = false; hud.handle:Hide(); updateZoneHandles(); hud:Hide()
     end
     if value then KeyBindings.markDirty(); KeyBindings.installHooks(getKeyState) end
     config.enabled = value
     if value then updateNativeFrames(hud:IsShown()) else updateNativeFrames(false) end
     ClassPlugins.DispatchHUDStateChanged(hud)
-    refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); notify()
+    refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshQueuedAll(); notify()
     return true
 end
 
@@ -1997,9 +2599,15 @@ function toolbox.setHUDUnlocked(value)
     if value and not config.enabled then return false, "请先启用 HUD" end
     local ok, why = ensureHUD()
     if not ok then return false, why end
-    if not value and dragging then finishDrag(hud) end
+    if not value then
+        stopAllZoneDrags()
+        if dragging then finishDrag(hud) end
+    else
+        cancelHUDDrag()
+    end
     unlocked = value
     if unlocked then hud.handle:Show() else hud.handle:Hide() end
+    updateZoneHandles()
     applyHUDVisibilityAlpha()
     notify()
     return true
@@ -2014,7 +2622,7 @@ function toolbox.reloadBronzeHUDData()
         hud:ClearAllPoints()
         hud:SetPoint("CENTER", UIParent, "CENTER", (character.x or 0) / s, (character.y or -200) / s)
         KeyBindings.markDirty()
-        refreshVitals(); refreshCooldowns(); refreshUsabilityAll()
+        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshQueuedAll()
     end
     notify()
 end
@@ -2022,12 +2630,16 @@ end
 function toolbox.resetHUDPosition()
     if Safe.inCombat() then return false, "战斗中无法复位 HUD" end
     local config = currentData()
-    if config then config.x, config.y = nil, nil end
+    if config then
+        config.x, config.y = nil, nil
+        config.zonePositions = nil
+    end
     if hud then
         local s = Safe.call(hud.GetScale, hud)
         if not Safe.finite(s) or s <= 0 then s = 1 end
         hud:ClearAllPoints()
         hud:SetPoint("CENTER", UIParent, "CENTER", 0, -200 / s)
+        layoutZones()
     end
     return true
 end
@@ -2074,7 +2686,7 @@ for _, event in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_E
     "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR"}) do
     pcall(driver.RegisterEvent, driver, event)
 end
-for _, optional in ipairs({"PLAYER_TOTEM_UPDATE", "UPDATE_MULTI_CAST_ACTIONBAR",
+for _, optional in ipairs({"PLAYER_TOTEM_UPDATE", "UPDATE_MULTI_CAST_ACTIONBAR", "CURRENT_SPELL_CAST_CHANGED",
     "PLAYER_EQUIPMENT_CHANGED", "WEAPON_ENCHANT_CHANGED", "WEAPON_SLOT_CHANGED", "GET_ITEM_INFO_RECEIVED",
     "TRAIT_CONFIG_UPDATED", "ACTIVE_COMBAT_CONFIG_CHANGED", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED",
     "PLAYER_TALENT_UPDATE", "CHARACTER_POINTS_CHANGED", "ACTIVE_TALENT_GROUP_CHANGED"}) do
@@ -2089,6 +2701,7 @@ for _, uev in ipairs({"UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_HEAL_PREDICTION", "
     end
 end
 for _, pev in ipairs({"UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER",
+    "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_INTERRUPTED",
     "UNIT_SPELLCAST_SUCCEEDED", "UNIT_INVENTORY_CHANGED"}) do
     if canUnitEvent then
         pcall(playerUnitDriver.RegisterUnitEvent, playerUnitDriver, pev, "player")
@@ -2170,9 +2783,12 @@ playerUnitDriver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID
         updatePlayerPower()
         refreshUsabilityAll(true)
         refreshRotationHighlight(true)
+    elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+        refreshQueuedAll()
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_INVENTORY_CHANGED" then
         ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
         if event == "UNIT_SPELLCAST_SUCCEEDED" then
+            refreshQueuedAll()
             refreshRotationHighlight(true)
         end
     end
@@ -2193,16 +2809,22 @@ driver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
             updateNativeFrames(character and character.enabled and hud and hud:IsShown())
         end
         ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
-        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); notify()
+        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshQueuedAll(); notify()
     elseif event == "PLAYER_REGEN_DISABLED" then
+        cancelHUDDrag()
+        stopAllZoneDrags()
         if dragging then
             if not Safe.inCombat() then pcall(finishDrag, hud) else pendingDragStop = true end
         end
         if unlocked then
             unlocked = false
             if hud and hud.handle then hud.handle:Hide() end
+            updateZoneHandles()
         end
         applyHUDVisibilityAlpha()
+        refreshRotationHighlight(true)
+    elseif event == "CURRENT_SPELL_CAST_CHANGED" then
+        refreshQueuedAll()
         refreshRotationHighlight(true)
     elseif event == "CVAR_UPDATE" then
         if not Safe.readable(unit) or type(unit) ~= "string" or unit:lower() == "unitsurnameown" then
@@ -2230,6 +2852,7 @@ driver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         ClassPlugins.DispatchEvent(hud, event, unit, castGUID, spellID)
         refreshCooldowns(event == "SPELL_UPDATE_COOLDOWN")
         refreshUsabilityAll(event == "SPELL_UPDATE_COOLDOWN")
+        if event ~= "SPELL_UPDATE_COOLDOWN" then refreshQueuedAll() end
         refreshRotationHighlight(true)
     elseif event == "SPELL_UPDATE_USABLE" then
         refreshUsabilityAll(true)
@@ -2261,7 +2884,7 @@ driver:SetScript("OnEvent", function(_, event, unit, castGUID, spellID)
         else
             refreshVitals()
         end
-        refreshUsabilityAll(); refreshRotationHighlight(false)
+        refreshUsabilityAll(); refreshQueuedAll(); refreshRotationHighlight(false)
     elseif event == "PLAYER_LEVEL_UP" or event == "PLAYER_MAX_LEVEL_UPDATE" or event == "UPDATE_EXPANSION_LEVEL" then
         if hud and hud:IsShown() and hud.activeMode ~= "monitorOnly" then
             updateHealthIdentity(hud.player, "player")
@@ -2487,7 +3110,7 @@ function toolbox.setHUDLayoutMode(mode)
         hud.activeMode = mode
         layoutZones()
         updateNativeFrames(hud:IsShown())
-        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshRotationHighlight()
+        refreshVitals(); refreshCooldowns(); refreshUsabilityAll(); refreshQueuedAll(); refreshRotationHighlight()
     end
     notify()
     return true

@@ -12,6 +12,7 @@ local Events = TigerHUD.Events
 local ClassInfo = TigerHUD.ClassInfo
 local DB = TigerHUD.DB
 local TalentSpecs = TigerHUD.TalentSpecs
+local LayoutEdit = TigerHUD.LayoutEdit
 
 local MEDIA = TigerHUD.Media.BRONZE_DIR
 local MAX_DEBUFFS = 8
@@ -20,7 +21,22 @@ local MIN_SIZE = 30
 
 local containerFrame
 local attachedHUD
+local unlocked, dragging = false, false
 local getDurationFormatter = Safe.getDurationFormatter
+
+local function getSavedPos()
+    if type(TigerHUD.getHUDZonePosition) == "function" then
+        return TigerHUD.getHUDZonePosition("zone2")
+    end
+    return nil
+end
+
+local function setSavedPos(x, y)
+    if type(TigerHUD.setHUDZonePosition) == "function" then
+        return TigerHUD.setHUDZonePosition("zone2", x, y)
+    end
+    return false
+end
 
 local function isEnabled()
     return DB.Get("hud", "zone2Enabled", true) == true
@@ -146,10 +162,10 @@ local function ensureNativeSlot(tile, id, auraIDs)
             candidateFilters = {includeSpellIDs = auraIDs},
             initializeFrame = function(frame)
                 frame:SetAllPoints(host)
-                frame:EnableMouse(true)
-                if type(frame.SetMouseClickEnabled) == "function" then frame:SetMouseClickEnabled(false) end
-                if type(frame.EnableMouseMotion) == "function" then frame:EnableMouseMotion(true) end
-                if type(frame.SetHideTooltipInCombat) == "function" then frame:SetHideTooltipInCombat(false) end
+                pcall(frame.EnableMouse, frame, true)
+                if type(frame.SetMouseClickEnabled) == "function" then pcall(frame.SetMouseClickEnabled, frame, false) end
+                if type(frame.EnableMouseMotion) == "function" then pcall(frame.EnableMouseMotion, frame, true) end
+                if type(frame.SetHideTooltipInCombat) == "function" then pcall(frame.SetHideTooltipInCombat, frame, false) end
                 local bg = frame:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
                 bg:SetColorTexture(0.06, 0.05, 0.04, 1)
@@ -306,10 +322,17 @@ end
 
 local function refreshVisibilityOnly()
     if not containerFrame then return end
-    local show = isEnabled() and attachedHUD and attachedHUD:IsShown()
-        and hasHostileTarget() and (containerFrame.activeCount or 0) > 0
+    local enabled = isEnabled()
+    local hudShown = attachedHUD and attachedHUD:IsShown()
+    local editVisible = unlocked and enabled and hudShown
+        and ((containerFrame.activeCount or 0) > 0 or getSavedPos() ~= nil)
+    local show = editVisible or (enabled and hudShown
+        and hasHostileTarget() and (containerFrame.activeCount or 0) > 0)
     -- Child of attachedHUD: inherits HUD's alpha & scale 1:1 (avoid alpha^2 / scale^2 multiplication).
     containerFrame:SetAlpha(show and 1 or 0)
+    if containerFrame.handle then
+        containerFrame.handle:SetShown(editVisible)
+    end
     if show then
         for i = 1, containerFrame.activeCount do
             local tile = containerFrame.tiles[i]
@@ -351,14 +374,40 @@ function TigerHUD.refreshTargetDebuffZone()
             spec = {width = TalentSpecs.ZONE_WIDTH, x = isShaman and 449 or 419, y = 1, maxSize = MAX_SIZE, minSize = MIN_SIZE}
         end
         local align = DB.Get("hud", "zoneAlign", "towardCenter")
-        local size, _, positions = TalentSpecs.ComputeZoneLayout(
+        local size, gap, positions = TalentSpecs.ComputeZoneLayout(
             #activeList, spec.maxSize, spec.minSize, align, "right", 0, spec.width)
+        local pos = getSavedPos()
 
         containerFrame:ClearAllPoints()
         -- Parented to attachedHUD: keep local scale at 1 so HUD scale is never squared.
         containerFrame:SetScale(1)
-        containerFrame:SetSize(spec.width, spec.maxSize)
-        containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x, spec.y)
+        if pos then
+            local effGap = gap or 4
+            local count = #activeList
+            local boxW = (count > 0) and (count * size + (count - 1) * effGap) or spec.width
+            local boxH = (count > 0) and size or spec.maxSize
+            containerFrame:SetSize(math.max(40, boxW), math.max(24, boxH))
+            containerFrame:SetPoint("CENTER", attachedHUD, "CENTER", pos.x, pos.y)
+            positions = {}
+            for i = 1, count do
+                positions[i] = (i - 1) * (size + effGap)
+            end
+        elseif #activeList > 0 then
+            local minX, maxX = positions[1], positions[1] + size
+            for i = 2, #activeList do
+                local px = positions[i]
+                if px < minX then minX = px end
+                if px + size > maxX then maxX = px + size end
+            end
+            containerFrame:SetSize(math.max(40, maxX - minX), math.max(24, size))
+            containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x + minX, spec.y)
+            for i = 1, #activeList do
+                positions[i] = positions[i] - minX
+            end
+        else
+            containerFrame:SetSize(spec.width, spec.maxSize)
+            containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x, spec.y)
+        end
         local tileStyle = spec.buttonStyle or (spec.flatSkin == true)
 
         for i = 1, MAX_DEBUFFS do
@@ -446,6 +495,34 @@ function TigerHUD.refreshTargetDebuffZone()
     refreshVisibilityOnly()
 end
 
+local function finishZone2Drag()
+    if not containerFrame or not attachedHUD then dragging = false; return end
+    pcall(containerFrame.StopMovingOrSizing, containerFrame)
+    dragging = false
+    local x, y = Safe.call2(containerFrame.GetCenter, containerFrame)
+    local hx, hy = Safe.call2(attachedHUD.GetCenter, attachedHUD)
+    if Safe.finite(x) and Safe.finite(y) and Safe.finite(hx) and Safe.finite(hy) then
+        setSavedPos(math.floor((x - hx) + 0.5), math.floor((y - hy) + 0.5))
+        TigerHUD.refreshTargetDebuffZone()
+    end
+end
+
+function TigerHUD.setTargetDebuffZoneUnlocked(value)
+    if Safe.inCombat() then return false, "战斗中无法移动目标减益" end
+    if type(value) ~= "boolean" then return false, "设置无效" end
+    if not value and dragging then finishZone2Drag() end
+    unlocked = value
+    refreshVisibilityOnly()
+    return true
+end
+
+function TigerHUD.resetTargetDebuffZonePosition()
+    if Safe.inCombat() then return false, "战斗中无法复位目标减益" end
+    setSavedPos(nil, nil)
+    TigerHUD.refreshTargetDebuffZone()
+    return true
+end
+
 function TigerHUD.attachTargetDebuffZone(hud)
     if not hud then return false end
     attachedHUD = hud
@@ -456,6 +533,8 @@ function TigerHUD.attachTargetDebuffZone(hud)
 
     local f = CreateFrame("Frame", "TigerHUDTargetDebuffZone", hud)
     f:SetSize(TalentSpecs.ZONE_WIDTH, MAX_SIZE)
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
     f:EnableMouse(false)
     if type(hud.GetFrameLevel) == "function" then
         f:SetFrameLevel(hud:GetFrameLevel() + 4)
@@ -464,24 +543,54 @@ function TigerHUD.attachTargetDebuffZone(hud)
     f.tiles = {}
     f.activeCount = 0
 
+    local handle = CreateFrame("Frame", nil, f)
+    handle:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 2)
+    handle:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", 0, 2)
+    handle:SetHeight(16)
+    handle:EnableMouse(true)
+    handle:RegisterForDrag("LeftButton")
+    if type(f.GetFrameLevel) == "function" then
+        handle:SetFrameLevel(f:GetFrameLevel() + 10)
+    end
+    local hbg = handle:CreateTexture(nil, "BACKGROUND")
+    hbg:SetAllPoints()
+    hbg:SetColorTexture(0.14, 0.10, 0.06, 0.90)
+    local hborder = handle:CreateTexture(nil, "BORDER")
+    hborder:SetPoint("TOPLEFT", 0, 0); hborder:SetPoint("TOPRIGHT", 0, 0); hborder:SetHeight(1)
+    hborder:SetColorTexture(0.95, 0.78, 0.34, 0.85)
+    local hlabel = handle:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hlabel:SetAllPoints()
+    hlabel:SetJustifyH("CENTER")
+    hlabel:SetText("目标减益（拖移 / 右键复位）")
+    hlabel:SetTextColor(1, 0.88, 0.56)
+    handle:SetScript("OnDragStart", function()
+        if not Safe.inCombat() and unlocked then
+            f:StartMoving()
+            dragging = true
+        end
+    end)
+    handle:SetScript("OnDragStop", function()
+        if dragging then finishZone2Drag() end
+    end)
+    handle:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" and unlocked and not Safe.inCombat() then
+            TigerHUD.resetTargetDebuffZonePosition()
+        end
+    end)
+    handle:Hide()
+    f.handle = handle
+
     for i = 1, MAX_DEBUFFS do
         local tile = CreateFrame("Frame", nil, f)
         tile:SetSize(MAX_SIZE, MAX_SIZE)
         tile:EnableMouse(true)
         if type(tile.SetMouseClickEnabled) == "function" then tile:SetMouseClickEnabled(false) end
-        tile:SetScript("OnEnter", function(self)
-            if not GameTooltip or not self.spellID or f:GetAlpha() <= 0 then return end
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            if type(GameTooltip.SetSpellByID) == "function" and pcall(GameTooltip.SetSpellByID, GameTooltip, self.spellID) then
-                GameTooltip:Show()
-            else
-                GameTooltip:Hide()
-            end
-        end)
+        tile:SetScript("OnEnter", Safe.wrapScript("TargetDebuffZone.TileEnter", function(self)
+            if not self.spellID or f:GetAlpha() <= 0 then return end
+            Safe.setSpellTooltip(self, self.spellID, "ANCHOR_TOP")
+        end))
         tile:SetScript("OnLeave", function(self)
-            if GameTooltip and (type(GameTooltip.IsOwned) ~= "function" or GameTooltip:IsOwned(self)) then
-                GameTooltip:Hide()
-            end
+            Safe.hideTooltipIfOwned(self)
         end)
         local bg = tile:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
@@ -544,6 +653,14 @@ end
 
 local function onEvent(event, unit)
     if not containerFrame then return end
+    if event == "PLAYER_REGEN_DISABLED" then
+        if dragging then pcall(finishZone2Drag) end
+        if unlocked then
+            unlocked = false
+            refreshVisibilityOnly()
+        end
+        return
+    end
     if event == "PLAYER_TARGET_CHANGED" or event == "UNIT_FACTION" or event == "UNIT_FLAGS" then
         refreshVisibilityOnly()
         if not Safe.inCombat() then TigerHUD.refreshTargetDebuffZone() end
@@ -565,7 +682,7 @@ local function onEvent(event, unit)
 end
 
 for _, ev in ipairs({
-    "PLAYER_TARGET_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "SPELLS_CHANGED",
+    "PLAYER_TARGET_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "SPELLS_CHANGED",
     "TRAIT_CONFIG_UPDATED", "ACTIVE_COMBAT_CONFIG_CHANGED", "PLAYER_TALENT_UPDATE",
 }) do
     Events.RegisterEvent("TargetDebuffZone", ev, onEvent)
@@ -582,6 +699,20 @@ end)
 Events.On("TargetDebuffZone", "PROFILE_CHANGED", function()
     Events.RunOutOfCombat("TargetDebuffZone.Profile", TigerHUD.refreshTargetDebuffZone)
 end)
+
+if LayoutEdit and type(LayoutEdit.Register) == "function" then
+    LayoutEdit.Register("targetDebuffZone", {
+        title = "目标减益栏",
+        isEnabled = function()
+            local mode = DB and DB.GetHUDMode() or "fullBronze"
+            if mode == "rotationOnly" or mode == "off" then return false end
+            return isEnabled()
+        end,
+        isUnlocked = function() return unlocked end,
+        setUnlocked = TigerHUD.setTargetDebuffZoneUnlocked,
+        reset = TigerHUD.resetTargetDebuffZonePosition,
+    })
+end
 
 TigerHUD.Module.Register("hud.targetDebuffs", {
     domain = "hud",

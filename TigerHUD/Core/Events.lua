@@ -30,7 +30,10 @@ local function onTickerUpdate(_, delta)
             if item.elapsed >= item.interval then
                 local elapsed = item.elapsed
                 item.elapsed = 0
-                pcall(item.fn, elapsed)
+                local ok, err = pcall(item.fn, elapsed)
+                if not ok and Safe.recordError then
+                    Safe.recordError("Ticker:" .. tostring(item.owner), err)
+                end
             end
         end
     end
@@ -67,7 +70,10 @@ local function flushDeferred()
     for i = 1, bCount do
         local fn = deferBatch[i]
         deferBatch[i] = nil
-        pcall(fn)
+        local ok, err = pcall(fn)
+        if not ok and Safe.recordError then
+            Safe.recordError("DeferFrame", err)
+        end
     end
 end
 
@@ -96,7 +102,10 @@ local function flushOOC()
             if not oocQueue[entry.key] then oocCount = oocCount + 1 end
             oocQueue[entry.key] = entry.fn
         else
-            pcall(entry.fn)
+            local ok, err = pcall(entry.fn)
+            if not ok and Safe.recordError then
+                Safe.recordError("OOC:" .. tostring(entry.key), err)
+            end
         end
     end
     Events.Emit("OOC_QUEUE_CHANGED", oocCount)
@@ -161,7 +170,10 @@ function Events.RegisterUnitEvent(owner, event, unit1, unit2, fn)
         pcall(uf.RegisterEvent, uf, event)
     end
     uf:SetScript("OnEvent", function(_, ev, ...)
-        pcall(fn, ev, ...)
+        local ok, err = pcall(fn, ev, ...)
+        if not ok and Safe.recordError then
+            Safe.recordError("UnitEvent:" .. key, err)
+        end
     end)
     return true
 end
@@ -200,7 +212,10 @@ function Events.Emit(topic, ...)
     local bucket = topics[topic]
     if not bucket then return end
     for i = 1, #bucket do
-        pcall(bucket[i].fn, ...)
+        local ok, err = pcall(bucket[i].fn, ...)
+        if not ok and Safe.recordError then
+            Safe.recordError("Topic:" .. tostring(topic) .. ":" .. tostring(bucket[i].owner), err)
+        end
     end
 end
 
@@ -264,6 +279,9 @@ frame:SetScript("OnEvent", function(_, event, ...)
     local bucket = listeners[event]
     if not bucket then return end
     for i = 1, #bucket do
-        pcall(bucket[i].fn, event, ...)
+        local ok, err = pcall(bucket[i].fn, event, ...)
+        if not ok and Safe.recordError then
+            Safe.recordError("Event:" .. tostring(event) .. ":" .. tostring(bucket[i].owner), err)
+        end
     end
 end)

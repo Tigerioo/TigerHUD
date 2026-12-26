@@ -29,6 +29,119 @@ function Safe.invalidateIdentity()
     cachedPlayerKey = nil
 end
 
+local errorLog = {}
+local errorIndex = {}
+local errorTotalCount = 0
+local MAX_ERROR_LOG = 20
+
+function Safe.recordError(source, err)
+    errorTotalCount = errorTotalCount + 1
+    local src = type(source) == "string" and source or "unknown"
+    local msg = tostring(err or "unknown error")
+    local key = src .. ":" .. msg
+    local now = type(GetTime) == "function" and select(2, pcall(GetTime)) or 0
+    if type(now) ~= "number" then now = 0 end
+    local existing = errorIndex[key]
+    if existing then
+        existing.count = existing.count + 1
+        existing.lastAt = now
+        return existing
+    end
+    local entry = {source = src, message = msg, count = 1, firstAt = now, lastAt = now}
+    if #errorLog >= MAX_ERROR_LOG then
+        local dropped = table.remove(errorLog, 1)
+        if dropped then errorIndex[dropped.source .. ":" .. dropped.message] = nil end
+    end
+    errorLog[#errorLog + 1] = entry
+    errorIndex[key] = entry
+    return entry
+end
+
+function Safe.getErrors()
+    return errorLog, errorTotalCount
+end
+
+function Safe.clearErrors()
+    for i = #errorLog, 1, -1 do errorLog[i] = nil end
+    for k in pairs(errorIndex) do errorIndex[k] = nil end
+    errorTotalCount = 0
+end
+
+function Safe.pcallRecord(source, fn, ...)
+    if type(fn) ~= "function" then return false end
+    local ok, a, b, c, d = pcall(fn, ...)
+    if not ok then
+        Safe.recordError(source, a)
+        return false
+    end
+    return true, a, b, c, d
+end
+
+function Safe.wrapScript(source, fn)
+    if type(fn) ~= "function" then return nil end
+    return function(a, b, c, d, e, f)
+        local ok, err = pcall(fn, a, b, c, d, e, f)
+        if not ok then
+            Safe.recordError(source, err)
+        end
+    end
+end
+
+function Safe.hideTooltipIfOwned(owner)
+    if not GameTooltip then return end
+    if owner ~= nil and type(GameTooltip.IsOwned) == "function" then
+        local ok, owned = pcall(GameTooltip.IsOwned, GameTooltip, owner)
+        if not ok or not Safe.readable(owned) or owned ~= true then return end
+    end
+    if type(GameTooltip.Hide) == "function" then
+        pcall(GameTooltip.Hide, GameTooltip)
+    end
+end
+
+function Safe.setUnitTooltip(owner, unit, anchor)
+    if not GameTooltip or not owner or type(unit) ~= "string" then return false end
+    if Safe.call(UnitExists, unit) ~= true then return false end
+    if type(GameTooltip.SetOwner) ~= "function" then return false end
+    if not pcall(GameTooltip.SetOwner, GameTooltip, owner, anchor or "ANCHOR_RIGHT") then return false end
+    if type(GameTooltip.SetUnit) == "function" then
+        if not pcall(GameTooltip.SetUnit, GameTooltip, unit) then
+            pcall(GameTooltip.Hide, GameTooltip)
+            return false
+        end
+    end
+    if type(GameTooltip.Show) == "function" then
+        pcall(GameTooltip.Show, GameTooltip)
+    end
+    return true
+end
+
+function Safe.setSpellTooltip(owner, spellID, anchor)
+    if not GameTooltip or not owner or not Safe.validID(spellID) then return false end
+    if type(GameTooltip.SetOwner) ~= "function" then return false end
+    if not pcall(GameTooltip.SetOwner, GameTooltip, owner, anchor or "ANCHOR_TOP") then return false end
+    if type(GameTooltip.SetSpellByID) == "function" and pcall(GameTooltip.SetSpellByID, GameTooltip, spellID) then
+        if type(GameTooltip.Show) == "function" then pcall(GameTooltip.Show, GameTooltip) end
+        return true
+    end
+    if type(GameTooltip.Hide) == "function" then pcall(GameTooltip.Hide, GameTooltip) end
+    return false
+end
+
+function Safe.setUnitAuraTooltip(owner, unit, index, filter, anchor)
+    if not GameTooltip or not owner or type(unit) ~= "string" or not Safe.validID(index) then return false end
+    if type(GameTooltip.SetOwner) ~= "function" then return false end
+    if not pcall(GameTooltip.SetOwner, GameTooltip, owner, anchor or "ANCHOR_RIGHT") then return false end
+    local method = (filter == "HELPFUL" and GameTooltip.SetUnitBuff)
+        or (filter == "HARMFUL" and GameTooltip.SetUnitDebuff)
+        or GameTooltip.SetUnitAura
+    if type(method) == "function" and pcall(method, GameTooltip, unit, index, filter) then
+        if type(GameTooltip.Show) == "function" then pcall(GameTooltip.Show, GameTooltip) end
+        return true
+    end
+    if type(GameTooltip.Hide) == "function" then pcall(GameTooltip.Hide, GameTooltip) end
+    return false
+end
+
 function Safe.readable(value)
     local fn = issecretvalue
     if type(fn) ~= "function" then return true end
