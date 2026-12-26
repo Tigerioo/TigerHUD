@@ -19,6 +19,7 @@ local RotationAdvisor = toolbox.RotationAdvisor
 
 local driver = CreateFrame("Frame")
 local hud, character, dataError, unlocked, pendingInit, dragging, pendingDragStop
+local syncHUDTicker
 local SLOT_COUNT = 16
 local MAX_PER_ZONE = 8
 local MEDIA = toolbox.Media.BRONZE_DIR
@@ -2731,7 +2732,6 @@ local function refreshRotationHighlight(allowCoalesce)
     RotationAdvisor.UpdateHUD(hud, hud.slots, getSlotSpellID)
 end
 
-local syncHUDTicker
 local onHUDUpdate
 local hudTickerArmed = false
 

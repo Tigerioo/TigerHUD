@@ -2079,6 +2079,68 @@ do
     p5.fire("UNIT_AURA", "player")
     check(not p5.env.TigerHUDBuffMonitor.autoTiles[1]:IsShown(),
         "F08: Long-buff name heuristic blocks uncurated 永恒命令怒吼 (999001) from auto short display")
+
+    -- Post-login (+20s) RotationAdvisor.PruneUnusedClasses regression test (eliminates 15s-after-login error storm!)
+    p5.tick(20)
+    local pruneEvOK = pcall(p5.fire, "SPELL_UPDATE_COOLDOWN")
+    check(pruneEvOK == true, "RotationAdvisor.PruneUnusedClasses executes cleanly 15s+ after login without nil global error")
+    local rotClassesLeft, tacClassesLeft = 0, 0
+    for _ in pairs(p5.addon.RotationAdvisor.ROTATIONS) do rotClassesLeft = rotClassesLeft + 1 end
+    for _ in pairs(p5.addon.RotationAdvisor.TACTICAL_RULES) do tacClassesLeft = tacClassesLeft + 1 end
+    check(rotClassesLeft == 1 and p5.addon.RotationAdvisor.ROTATIONS.WARRIOR ~= nil,
+        "RotationAdvisor.PruneUnusedClasses keeps only active class in ROTATIONS (left=" .. rotClassesLeft .. ")")
+    check(tacClassesLeft == 1 and p5.addon.RotationAdvisor.TACTICAL_RULES.WARRIOR ~= nil,
+        "RotationAdvisor.PruneUnusedClasses keeps only active class in TACTICAL_RULES (left=" .. tacClassesLeft .. ")")
+    local repeatEvOK = pcall(p5.fire, "SPELL_UPDATE_COOLDOWN")
+    check(repeatEvOK == true, "Subsequent events after class pruning run cleanly with zero errors")
+
+    -- Static LuaJIT bytecode undefined-global gate across ALL addon files in TigerHUD.toc
+    local okBC, bc = pcall(require, "jit.bc")
+    if okBC and bc then
+        local allowedGlobals = {}
+        for _, g in ipairs({
+            "_G","pairs","ipairs","next","type","tostring","tonumber","select","unpack","pcall","xpcall","error","assert",
+            "setmetatable","getmetatable","rawget","rawset","rawequal","math","string","table","bit","bit32","print",
+            "CreateFrame","UIParent","Minimap","GameTooltip","GameTooltip_SetDefaultAnchor","DEFAULT_CHAT_FRAME",
+            "SlashCmdList","UISpecialFrames","SLASH_TIGERHUD1","SLASH_TIGERHUD2","TigerHUDAccountDB","TigerHUDDB",
+            "STANDARD_TEXT_FONT","RAID_CLASS_COLORS","CUSTOM_CLASS_COLORS","PowerBarColor","FACTION_BAR_COLORS",
+            "Enum","Constants","CurveConstants","NameUtil","Settings","GetTime","InCombatLockdown","issecretvalue",
+            "canaccesstable","UnitGUID","UnitClass","UnitFullName","UnitName","GetRealmName","UnitExists","UnitCanAttack",
+            "UnitAffectingCombat","CheckInteractDistance","UnitIsUnit","UnitIsDeadOrGhost","UnitIsPlayer","UnitLevel",
+            "UnitClassification","UnitHealth","UnitHealthMax","UnitHealthPercent","UnitPowerType","UnitPower",
+            "UnitPowerMax","UnitPowerPercent","UnitSelectionColor","UnitReaction","UnitAttackSpeed","UnitRangedDamage",
+            "UnitCastingInfo","UnitChannelInfo","UnitCastingDuration","UnitChannelDuration","UnitEmpoweredChannelDuration",
+            "UnitIsVisible","IsInInstance","GetNumGroupMembers","GetNumShapeshiftForms","GetShapeshiftFormInfo",
+            "GetShapeshiftFormCooldown","GetShapeshiftForm","GetActionBarPage","GetBonusBarOffset","GetNumTalentTabs",
+            "GetTalentTabInfo","RegisterUnitWatch","UnregisterUnitWatch","hooksecurefunc","GetCVarBool","GetCursorInfo",
+            "ClearCursor","GetCursorPosition","IsShiftKeyDown","GetMacroSpell","GetActionInfo","GetBindingKey",
+            "GetBindingAction","GetBindingText","GetActionButtonForID","GetSpellBaseCooldown","GetSpellCooldown",
+            "GetSpellInfo","GetSpellTexture","IsCurrentSpell","IsPlayerSpell","IsSpellKnown","IsStealthed",
+            "GetWeaponEnchantInfo","GetTotemInfo","GetTotemTimeLeft","GetMultiCastTotemSpells","GetComboPoints",
+            "GetMaxComboPoints","CreateUnitHealPredictionCalculator","UnitGetDetailedHealPrediction",
+            "GetInventoryItemTexture","GetInventoryItemID","GetItemInfo","GetItemInfoInstant","GetAddOnMetadata","IsAddOnLoaded","LoadAddOn",
+            "C_Spell","C_SpellBook","C_UnitAuras","C_LossOfControl","C_Secrets","C_Timer","C_AddOns","C_CVar","C_Item",
+            "C_ActionBar","C_AssistedCombat","C_SpellActivationOverlay","C_DurationUtil","C_SpecializationInfo",
+            "C_ClassTalents","C_NamePlate","C_StringUtil","C_Traits","GetSpecialization","GetSpecializationInfo",
+            "GetActiveTalentGroup","GetActiveSpecGroup","PlayerFrame","TargetFrame","TotemFrame","PlayerCastingBarFrame",
+            "OverlayPlayerCastingBarFrame","CastingBarFrame","ActionButtonDown","MultiActionButtonDown",
+        }) do allowedGlobals[g] = true end
+        local unexpected = {}
+        for _, path in ipairs(tocFiles) do
+            local chunk = assert(loadfile(path))
+            local out = {}
+            bc.dump(chunk, {write = function(_, s) out[#out + 1] = s end, flush = function() end}, true)
+            for line in table.concat(out):gmatch("[^\n]+") do
+                local name = line:match("GGET%s+%d+%s+%d+%s+;%s+\"([^\"]+)\"")
+                if name and not allowedGlobals[name] then
+                    unexpected[#unexpected + 1] = path .. ":" .. name
+                end
+            end
+        end
+        check(#unexpected == 0,
+            "Static bytecode audit confirms ZERO unexpected/undefined global reads across all addon files"
+                .. (#unexpected > 0 and (" (" .. table.concat(unexpected, ", ") .. ")") or ""))
+    end
 end
 
 -- =========================================================================

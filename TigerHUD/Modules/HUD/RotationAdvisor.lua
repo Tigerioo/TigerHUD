@@ -2648,13 +2648,17 @@ local unusedClassesPruned = false
 function RotationAdvisor.PruneUnusedClasses()
     if unusedClassesPruned then return false end
     local cls = Safe.playerClass()
-    if type(cls) ~= "string" or cls == "" or not ROTATIONS[cls] then return false end
+    local rots = RotationAdvisor.ROTATIONS
+    if type(cls) ~= "string" or cls == "" or type(rots) ~= "table" or not rots[cls] then return false end
     unusedClassesPruned = true
-    for k in pairs(ROTATIONS) do
-        if k ~= cls then ROTATIONS[k] = nil end
+    for k in pairs(rots) do
+        if k ~= cls then rots[k] = nil end
     end
-    for k in pairs(TACTICAL_RULES) do
-        if k ~= cls then TACTICAL_RULES[k] = nil end
+    local tactics = RotationAdvisor.TACTICAL_RULES
+    if type(tactics) == "table" then
+        for k in pairs(tactics) do
+            if k ~= cls then tactics[k] = nil end
+        end
     end
     return true
 end
