@@ -381,12 +381,14 @@ function TigerHUD.refreshTargetDebuffZone()
         containerFrame:ClearAllPoints()
         -- Parented to attachedHUD: keep local scale at 1 so HUD scale is never squared.
         containerFrame:SetScale(1)
+        local finalBoxW
         if pos then
             local effGap = gap or 4
             local count = #activeList
             local boxW = (count > 0) and (count * size + (count - 1) * effGap) or spec.width
             local boxH = (count > 0) and size or spec.maxSize
-            containerFrame:SetSize(math.max(40, boxW), math.max(24, boxH))
+            finalBoxW = math.max(40, boxW)
+            containerFrame:SetSize(finalBoxW, math.max(24, boxH))
             containerFrame:SetPoint("CENTER", attachedHUD, "CENTER", pos.x, pos.y)
             positions = {}
             for i = 1, count do
@@ -399,14 +401,19 @@ function TigerHUD.refreshTargetDebuffZone()
                 if px < minX then minX = px end
                 if px + size > maxX then maxX = px + size end
             end
-            containerFrame:SetSize(math.max(40, maxX - minX), math.max(24, size))
+            finalBoxW = math.max(40, maxX - minX)
+            containerFrame:SetSize(finalBoxW, math.max(24, size))
             containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x + minX, spec.y)
             for i = 1, #activeList do
                 positions[i] = positions[i] - minX
             end
         else
+            finalBoxW = spec.width
             containerFrame:SetSize(spec.width, spec.maxSize)
             containerFrame:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x, spec.y)
+        end
+        if containerFrame.handle then
+            containerFrame.handle:SetWidth(math.max(finalBoxW or 88, 88))
         end
         local tileStyle = spec.buttonStyle or (spec.flatSkin == true)
 
@@ -544,9 +551,8 @@ function TigerHUD.attachTargetDebuffZone(hud)
     f.activeCount = 0
 
     local handle = CreateFrame("Frame", nil, f)
-    handle:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 2)
-    handle:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", 0, 2)
-    handle:SetHeight(16)
+    handle:SetPoint("BOTTOM", f, "TOP", 0, 2)
+    handle:SetSize(88, 18)
     handle:EnableMouse(true)
     handle:RegisterForDrag("LeftButton")
     if type(f.GetFrameLevel) == "function" then
@@ -561,7 +567,8 @@ function TigerHUD.attachTargetDebuffZone(hud)
     local hlabel = handle:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     hlabel:SetAllPoints()
     hlabel:SetJustifyH("CENTER")
-    hlabel:SetText("目标减益（拖移 / 右键复位）")
+    if type(hlabel.SetWordWrap) == "function" then hlabel:SetWordWrap(false) end
+    hlabel:SetText("目标减益")
     hlabel:SetTextColor(1, 0.88, 0.56)
     handle:SetScript("OnDragStart", function()
         if not Safe.inCombat() and unlocked then
@@ -577,6 +584,16 @@ function TigerHUD.attachTargetDebuffZone(hud)
             TigerHUD.resetTargetDebuffZonePosition()
         end
     end)
+    handle:SetScript("OnEnter", Safe.wrapScript("TargetDebuffZone.HandleEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("目标减益", 1.0, 0.84, 0.32)
+            GameTooltip:AddLine("左键拖动：独立移动该技能组", 0.92, 0.90, 0.84)
+            GameTooltip:AddLine("右键点击：复位回默认位置", 0.74, 0.70, 0.62)
+            GameTooltip:Show()
+        end
+    end))
+    handle:SetScript("OnLeave", function(self) Safe.hideTooltipIfOwned(self) end)
     handle:Hide()
     f.handle = handle
 

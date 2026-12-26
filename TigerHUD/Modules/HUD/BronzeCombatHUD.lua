@@ -3104,8 +3104,8 @@ toolbox.Module.Register("hud.bronze", {domain = "hud", title = "战斗 HUD 主�
 
 
 function toolbox.setHUDLayoutMode(mode)
-    if mode ~= "fullBronze" and mode ~= "monitorOnly" then return false, "无效的形态" end
-    if Safe.inCombat() then return false, "战斗中无法切换形态" end
+    if mode ~= "fullBronze" and mode ~= "monitorOnly" then return false, "无效的显示模式" end
+    if Safe.inCombat() then return false, "战斗中无法切换显示模式" end
     if hud then
         hud.activeMode = mode
         layoutZones()

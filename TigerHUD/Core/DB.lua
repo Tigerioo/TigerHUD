@@ -292,11 +292,11 @@ end
 
 function DB.SetHUDMode(mode)
     if mode ~= "fullBronze" and mode ~= "monitorOnly" and mode ~= "rotationOnly" and mode ~= "off" then
-        return false, "无效的 HUD 形态"
+        return false, "无效的显示模式"
     end
     if Safe.inCombat() then
         Events.RunOutOfCombat("DB.SetHUDMode", function() DB.SetHUDMode(mode) end)
-        return false, "战斗中无法切换 HUD 形态，已加入脱战队列"
+        return false, "战斗中无法切换显示模式，已加入脱战队列"
     end
     if mode == "rotationOnly" and DB.Get("hud", "rotationEnabled", true) == false then
         DB.Set("hud", "rotationEnabled", true)
@@ -448,6 +448,14 @@ function DB.ExportHUDString()
         hudCfg.zone5Enabled ~= false and "1" or "0",
         hudCfg.zone6Enabled ~= false and "1" or "0",
     })
+    local rotMask = table.concat({
+        hudCfg.rotationEnabled ~= false and "1" or "0",
+        hudCfg.rotationOnlyOnHUD ~= false and "1" or "0",
+        hudCfg.rotationShowBadge == true and "1" or "0",
+        hudCfg.rotationShowNextPreview ~= false and "1" or "0",
+        hudCfg.rotationPreCombat ~= false and "1" or "0",
+        hudCfg.rotationSmartTactics ~= false and "1" or "0",
+    })
     local fields = {
         "m=" .. tostring(DB.GetHUDMode()),
         "s=" .. string.format("%.2f", hudCfg.scale or 1.0),
@@ -458,6 +466,7 @@ function DB.ExportHUDString()
         "c=" .. (hudCfg.clickThrough and "1" or "0"),
         "r=" .. tostring(hudCfg.rotationMode or "auto"),
         "g=" .. tostring(hudCfg.rotationGlowStyle or "gold"),
+        "rf=" .. rotMask,
         "bs=" .. tostring(hudCfg.buttonStyle or "auto"),
         "ba=" .. (hudCfg.buffAutoSelfShort ~= false and "1" or "0"),
         "ze=" .. zeMask,
@@ -507,6 +516,18 @@ function DB.ImportHUDString(encoded)
     if kv.c == "1" or kv.c == "0" then hudCfg.clickThrough = (kv.c == "1") end
     if kv.r == "auto" or kv.r == "st" or kv.r == "aoe" then hudCfg.rotationMode = kv.r end
     if kv.g == "gold" or kv.g == "cyan" or kv.g == "crimson" then hudCfg.rotationGlowStyle = kv.g end
+    if type(kv.rf) == "string" and #kv.rf == 6 then
+        local rotKeys = {
+            "rotationEnabled", "rotationOnlyOnHUD", "rotationShowBadge",
+            "rotationShowNextPreview", "rotationPreCombat", "rotationSmartTactics",
+        }
+        for ri = 1, 6 do
+            local ch = kv.rf:sub(ri, ri)
+            if ch == "0" or ch == "1" then
+                hudCfg[rotKeys[ri]] = (ch == "1")
+            end
+        end
+    end
     if kv.bs == "auto" or kv.bs == "bronze" or kv.bs == "diablo" or kv.bs == "diabloBlood" or kv.bs == "steel" or kv.bs == "flat" then
         hudCfg.buttonStyle = kv.bs
     end
@@ -521,6 +542,7 @@ function DB.ImportHUDString(encoded)
     end
 
     -- Apply imported 6-zone spell lists into active spec & BuffMonitor
+    -- Distinguish explicit empty "z1=" (clear Zone 1) from legacy strings omitting "z1" (preserve).
     local z1 = parseIDs(kv.z1, 8)
     local z1Kinds = {}
     if type(kv.z1k) == "string" and kv.z1k ~= "" then
@@ -528,7 +550,7 @@ function DB.ImportHUDString(encoded)
             z1Kinds[#z1Kinds + 1] = (tok == "p") and "proc" or "maintain"
         end
     end
-    if #z1 > 0 and type(TigerHUD.setBuffWatchFromPreset) == "function" then
+    if kv.z1 ~= nil and type(TigerHUD.setBuffWatchFromPreset) == "function" then
         local presetItems = {}
         for i, id in ipairs(z1) do
             presetItems[#presetItems + 1] = {id = id, kind = z1Kinds[i] or "maintain"}

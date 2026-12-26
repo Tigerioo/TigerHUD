@@ -8,13 +8,21 @@ local ConflictGuard = TigerHUD.ConflictGuard
 local Diagnostics = {}
 TigerHUD.Diagnostics = Diagnostics
 
+local MODE_LABELS = {
+    fullBronze   = "完整界面",
+    monitorOnly  = "极简监控",
+    rotationOnly = "仅技能提示",
+    off          = "已关闭",
+}
+
 function Diagnostics.PrintSummary()
     local scan = ConflictGuard and ConflictGuard.Scan() or {}
     local ufList = (#(scan.unitFrameAddons or {}) > 0) and table.concat(scan.unitFrameAddons, ", ") or "无（暴雪原生）"
     local abList = (#(scan.actionBarAddons or {}) > 0) and table.concat(scan.actionBarAddons, ", ") or "无（暴雪原生）"
-    Safe.print(string.format("v%s | 形态=%s | 缩放=%.0f%% | 单位框体插件=%s | 动作条插件=%s | NativeBridge=%s",
+    local modeKey = tostring(DB.GetHUDMode())
+    Safe.print(string.format("v%s | 模式=%s | 缩放=%.0f%% | 单位框体插件=%s | 动作条插件=%s | 原生头像隐藏=%s",
         Module.GetVersion(),
-        tostring(DB.GetHUDMode()),
+        MODE_LABELS[modeKey] or modeKey,
         (DB.Get("hud", "scale", 1.0) or 1.0) * 100,
         ufList, abList,
         (DB.Get("hud", "hideNativeFrames", false) and scan.allowNativeBridge) and "已启用" or "关闭（零冲突）"))

@@ -1930,6 +1930,158 @@ do
 end
 
 -- =========================================================================
+-- PHASE 5: Product Audit Fixes (F01-F08)
+-- =========================================================================
+do
+    local p5 = makeEnv({
+        class = "WARRIOR",
+        talents = {17, 34, 0},
+        learned = {[23881]=true, [1680]=true, [6673]=true, [7386]=true, [2565]=true, [999001]=true},
+        spellNames = {
+            [23881]="嗜血", [1680]="旋风斩", [6673]="战斗怒吼", [7386]="破甲攻击",
+            [2565]="盾牌格挡", [999001]="永恒命令怒吼",
+        },
+        spellBook = {
+            {id=23881, name="嗜血"}, {id=1680, name="旋风斩"}, {id=6673, name="战斗怒吼"},
+            {id=7386, name="破甲攻击"}, {id=2565, name="盾牌格挡"}, {id=999001, name="永恒命令怒吼"},
+        },
+        targetExists = false, targetEnemy = false,
+    })
+    p5.fire("PLAYER_LOGIN")
+    p5.fire("PLAYER_ENTERING_WORLD")
+
+    -- F01: Single source of truth for Zone 1 across profile switch & THUD1 import
+    p5.addon.DB.CreateProfile("Minimal", "Default")
+    p5.addon.setAllZonesEnabled(false)
+    check(p5.addon.getBuffMonitorEnabled() == false and not p5.env.TigerHUDBuffMonitor:IsShown(),
+        "F01: Disabling all zones in Profile A hides BuffMonitor")
+    p5.addon.DB.SwitchProfile("Default")
+    check(p5.addon.getBuffMonitorEnabled() == true and p5.env.TigerHUDBuffMonitor:IsShown(),
+        "F01: Switching back to Default profile restores Zone 1 cleanly without stale list.enabled lock")
+    p5.addon.DB.SwitchProfile("Minimal")
+    p5.addon.setZoneEnabled("zone1", false)
+    local allOnStr = nil
+    p5.addon.DB.SwitchProfile("Default")
+    allOnStr = p5.addon.DB.ExportHUDString()
+    p5.addon.DB.SwitchProfile("Minimal")
+    p5.addon.DB.ImportHUDString(allOnStr)
+    check(p5.addon.getBuffMonitorEnabled() == true and p5.env.TigerHUDBuffMonitor:IsShown(),
+        "F01: Importing THUD1 with ze=111111 re-enables Zone 1 even after prior character-level disable")
+    p5.addon.DB.SwitchProfile("Default")
+
+    -- F02: Detached BuffMonitor obeys mode=="off", hud.scale, and visibilityMode fade
+    p5.addon.DB.Set("hud", "scale", 1.25)
+    local bm = p5.env.TigerHUDBuffMonitor
+    p5.addon.LayoutEdit.SetEditing(true)
+    bm.GetCenter = function() return 820, 420 end
+    if bm.handle._scripts.OnDragStart then bm.handle._scripts.OnDragStart(bm.handle) end
+    if bm.handle._scripts.OnDragStop then bm.handle._scripts.OnDragStop(bm.handle) end
+    p5.addon.LayoutEdit.SetEditing(false)
+    check(math.abs(bm:GetScale() - 1.25) < 0.01,
+        "F02: Detached BuffMonitor preserves HUD scale=1.25 immediately after drag")
+    p5.addon.refreshBuffMonitorLayout()
+    check(math.abs(bm:GetScale() - 1.25) < 0.01,
+        "F02: Detached BuffMonitor keeps HUD scale=1.25 across layout refresh / reload")
+    p5.addon.DB.Set("hud", "visibilityMode", "fade")
+    p5.addon.DB.Set("hud", "oocAlpha", 0.35)
+    p5.addon.refreshHUDVisibility()
+    check(math.abs(bm:GetAlpha() - 0.35) < 0.01,
+        "F02: Detached BuffMonitor obeys OOC fade visibilityMode (alpha=0.35)")
+    p5.addon.DB.SetHUDMode("off")
+    check(not bm:IsShown(),
+        "F02: Detached BuffMonitor hides completely when HUD mode is set to 'off'")
+    p5.addon.DB.SetHUDMode("fullBronze")
+    check(bm:IsShown(),
+        "F02: Detached BuffMonitor shows again when returning to fullBronze")
+    p5.addon.DB.Set("hud", "visibilityMode", "always")
+    p5.addon.DB.Set("hud", "scale", 1.0)
+    p5.addon.resetBuffMonitorPosition()
+
+    -- F03: THUD1 exports rf= rotation mask AND clears Zone 1 on explicit empty z1=
+    p5.addon.setBuffWatchFromPreset({}, false)
+    p5.addon.DB.Set("hud", "rotationShowBadge", true)
+    p5.addon.DB.Set("hud", "rotationSmartTactics", false)
+    local emptyZ1Str = p5.addon.DB.ExportHUDString()
+    check(emptyZ1Str:find("rf=111110", 1, true) ~= nil,
+        "F03: THUD1 export encodes 6-bit rf= rotation settings mask (" .. tostring(emptyZ1Str:match("rf=[01]+")) .. ")")
+    p5.addon.addBuffWatch(6673)
+    p5.addon.DB.Set("hud", "rotationShowBadge", false)
+    p5.addon.DB.Set("hud", "rotationSmartTactics", true)
+    check(#p5.addon.getBuffWatchList() == 1, "F03: Setup populated Zone 1 with 1 manual buff before empty-z1 import")
+    local okImpEmpty = p5.addon.DB.ImportHUDString(emptyZ1Str)
+    check(okImpEmpty == true and #p5.addon.getBuffWatchList() == 0,
+        "F03: Importing THUD1 with explicit empty z1= clears existing Zone 1 manual buffs")
+    check(p5.addon.DB.Get("hud", "rotationShowBadge") == true
+        and p5.addon.DB.Get("hud", "rotationSmartTactics") == false,
+        "F03: Importing THUD1 restores rotationShowBadge and rotationSmartTactics from rf=")
+
+    -- F04: CompatProfilesPage two-step confirmation for Delete & Reset
+    p5.addon.Shell.Open("compat")
+    local compatPage = p5.env.TigerHUDMainFrame.viewport._children[1]
+    local minRow = nil
+    for _, row in ipairs(compatPage.profileRows) do
+        if row:IsShown() and row.delBtn.profileName == "Minimal" then minRow = row; break end
+    end
+    check(minRow ~= nil, "F04: Minimal profile row visible on 配置档案 page")
+    minRow.delBtn._scripts.OnClick(minRow.delBtn, "LeftButton")
+    check(p5.env.TigerHUDAccountDB.profiles["Minimal"] ~= nil and minRow.delBtn.caption:GetText() == "确认删除?",
+        "F04: First click on Delete arms confirmation without deleting profile")
+    minRow.delBtn._scripts.OnClick(minRow.delBtn, "LeftButton")
+    check(p5.env.TigerHUDAccountDB.profiles["Minimal"] == nil,
+        "F04: Second click within confirmation window deletes profile")
+
+    p5.addon.DB.Set("hud", "scale", 1.30)
+    compatPage.resetBtn._scripts.OnClick(compatPage.resetBtn, "LeftButton")
+    check(math.abs(p5.addon.DB.Get("hud", "scale") - 1.30) < 0.01
+        and compatPage.resetBtn.caption:GetText() == "再次点击确认恢复默认",
+        "F04: First click on Reset arms confirmation without resetting profile")
+    compatPage.resetBtn._scripts.OnClick(compatPage.resetBtn, "LeftButton")
+    check(math.abs(p5.addon.DB.Get("hud", "scale") - 1.0) < 0.01,
+        "F04: Second click resets profile defaults cleanly")
+
+    -- F05: rotationOnly disables fixed toggles + atomic combat preset queue
+    p5.addon.DB.SetHUDMode("rotationOnly")
+    p5.addon.Shell.Open("rot")
+    local rotPg5 = p5.env.TigerHUDMainFrame.viewport._children[2]
+    check(rotPg5 and rotPg5.rotBadge._disabled == true and rotPg5.rotEnabled._disabled == true,
+        "F05: In rotationOnly mode, rotEnabled and rotBadge toggles are explicitly disabled")
+    p5.addon.Shell.Open("mode")
+    local modePg5 = p5.env.TigerHUDMainFrame.viewport._children[3]
+    p5.setCombat(true)
+    p5.fire("PLAYER_REGEN_DISABLED")
+    modePg5.presetVitalsOnly._scripts.OnClick(modePg5.presetVitalsOnly, "LeftButton")
+    check(p5.addon.Events.PendingOOCCount() >= 1,
+        "F05: Clicking 仅留血条/资源球 preset in combat queues atomic OOC transition")
+    p5.setCombat(false)
+    p5.fire("PLAYER_REGEN_ENABLED")
+    check(p5.addon.DB.GetHUDMode() == "fullBronze"
+        and p5.addon.DB.Get("hud", "zone3Enabled") == false
+        and p5.addon.DB.Get("hud", "zone1Enabled") == false,
+        "F05: Leaving combat atomically applies BOTH fullBronze mode and disabled 6 zones")
+    p5.addon.setAllZonesEnabled(true)
+
+    -- F06: TargetDebuffZone handle maintains >=88px hitbox even with 1 debuff
+    p5.addon.importHUDZonesTable({zone2 = {7386}})
+    local z2f = p5.addon.getTargetDebuffZoneFrame()
+    check(z2f and z2f.handle and z2f.handle:GetWidth() >= 88,
+        "F06: Single-debuff TargetDebuffZone handle maintains >=88px draggable width (got " .. tostring(z2f and z2f.handle and z2f.handle:GetWidth()) .. ")")
+
+    -- F08: Uncurated long-buff name heuristic blocks Forever long buffs from Step 2 before OOC observation
+    local diagBefore = p5.addon.getBuffMonitorDiagnostics()
+    check(diagBefore.autoSelfShort == true and diagBefore.autoCandidateCount >= 1,
+        "F08: Auto short self-buff diagnostics report active candidate set")
+    p5.env.C_UnitAuras.GetAuraDataByIndex = function(u, idx, flt)
+        if u == "player" and idx == 1 and flt == "HELPFUL" then
+            return {spellId = 999001, name = "永恒命令怒吼", duration = 120, expirationTime = 1120, sourceUnit = "player", icon = 132333}
+        end
+        return nil
+    end
+    p5.fire("UNIT_AURA", "player")
+    check(not p5.env.TigerHUDBuffMonitor.autoTiles[1]:IsShown(),
+        "F08: Long-buff name heuristic blocks uncurated 永恒命令怒吼 (999001) from auto short display")
+end
+
+-- =========================================================================
 -- SUMMARY
 -- =========================================================================
 print(string.format("TigerHUD verify_addon.lua: %d passed, %d failed", passed, failed))

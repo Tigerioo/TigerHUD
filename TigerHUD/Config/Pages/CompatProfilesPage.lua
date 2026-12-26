@@ -13,11 +13,44 @@ function TigerHUD.mountCompatProfilesPage(parent)
 
     local profilePage = 1
     local PROFILES_PER_PAGE = 7
+    local confirmDeleteName = nil
+    local confirmReset = false
+    local confirmToken = 0
+    local confirmExpiresAt = 0
     local render
+
+    local function nowTime()
+        return (type(GetTime) == "function" and GetTime()) or 0
+    end
 
     local function setFeedback(msg)
         if Shell then Shell.SetStatus(msg) end
     end
+
+    local function clearConfirmations()
+        confirmDeleteName = nil
+        confirmReset = false
+        confirmExpiresAt = 0
+        confirmToken = confirmToken + 1
+    end
+
+    local function armTimeout()
+        confirmToken = confirmToken + 1
+        local token = confirmToken
+        confirmExpiresAt = nowTime() + 4
+        if C_Timer and type(C_Timer.After) == "function" then
+            C_Timer.After(4, function()
+                if confirmToken == token and nowTime() >= confirmExpiresAt - 0.05
+                    and (confirmDeleteName ~= nil or confirmReset) then
+                    confirmDeleteName = nil
+                    confirmReset = false
+                    if p:IsShown() then render() end
+                end
+            end)
+        end
+    end
+
+    p:HookScript("OnHide", clearConfirmations)
 
     -- =====================================================================
     -- Left Card (339 x 477): Profiles Manager
@@ -36,15 +69,26 @@ function TigerHUD.mountCompatProfilesPage(parent)
         local row = CreateFrame("Frame", nil, left)
         row:SetSize(315, 26)
         row:SetPoint("TOPLEFT", 0, -((i - 1) * 30))
-        row.switchBtn = Widgets.Button(row, 246, 26, "", function(self)
+        row.switchBtn = Widgets.Button(row, 236, 26, "", function(self)
+            clearConfirmations()
             local ok, msg = DB.SwitchProfile(self.profileName)
             setFeedback(msg or (ok and ("已切换至方案：" .. self.profileName) or "切换失败"))
             render()
         end)
         row.switchBtn:SetPoint("LEFT", 0, 0)
-        row.delBtn = Widgets.Button(row, 62, 26, "删除", function(self)
-            local ok, msg = DB.DeleteProfile(self.profileName)
-            setFeedback(msg or (ok and ("已删除方案：" .. self.profileName) or "删除失败"))
+        row.delBtn = Widgets.Button(row, 72, 26, "删除", function(self)
+            local target = self.profileName
+            if confirmDeleteName ~= target or nowTime() > confirmExpiresAt then
+                confirmReset = false
+                confirmDeleteName = target
+                armTimeout()
+                setFeedback("再次点击确认删除方案「" .. tostring(target) .. "」（使用该方案的角色将切回 Default）")
+                render()
+                return
+            end
+            clearConfirmations()
+            local ok, msg = DB.DeleteProfile(target)
+            setFeedback(msg or (ok and ("已删除方案：" .. target) or "删除失败"))
             render()
         end, "danger")
         row.delBtn:SetPoint("RIGHT", 0, 0)
@@ -71,6 +115,7 @@ function TigerHUD.mountCompatProfilesPage(parent)
     p.newProfileBox = Widgets.EditBox(left, 225, 26, "输入新方案名称...")
     p.newProfileBox:SetPoint("TOPLEFT", 0, -352)
     local createBtn = Widgets.Button(left, 82, 26, "新建方案", function()
+        clearConfirmations()
         local ok, msg = DB.CreateProfile(p.newProfileBox:GetText(), DB.GetActiveProfileName())
         if ok then p.newProfileBox:SetText("") end
         setFeedback(msg or (ok and "已新建并切换配置方案" or "新建失败"))
@@ -78,12 +123,21 @@ function TigerHUD.mountCompatProfilesPage(parent)
     end, "primary")
     createBtn:SetPoint("TOPRIGHT", 0, -352)
 
-    local resetBtn = Widgets.Button(left, 315, 26, "恢复当前方案默认设置", function()
+    p.resetBtn = Widgets.Button(left, 315, 26, "恢复当前方案默认设置", function()
+        if not confirmReset or nowTime() > confirmExpiresAt then
+            confirmDeleteName = nil
+            confirmReset = true
+            armTimeout()
+            setFeedback("再次点击确认恢复默认（仅重置界面与循环设置，保留角色技能栏与位置）")
+            render()
+            return
+        end
+        clearConfirmations()
         local ok, msg = DB.ResetProfile()
-        setFeedback(msg or (ok and "已恢复当前方案默认设置" or "重置失败"))
+        setFeedback(msg or (ok and "已恢复当前方案默认设置（角色技能栏已保留）" or "重置失败"))
         render()
     end, "danger")
-    resetBtn:SetPoint("TOPLEFT", 0, -392)
+    p.resetBtn:SetPoint("TOPLEFT", 0, -392)
 
     -- =====================================================================
     -- Right Card (339 x 477): Import / Export Share String (+ Conditional Migration)
@@ -112,7 +166,7 @@ function TigerHUD.mountCompatProfilesPage(parent)
     end)
     impBtn:SetPoint("TOPRIGHT", 0, -58)
 
-    local shareNote = Widgets.Label(right, 0, 98, "包含技能栏位、显示形态、按钮风格、缩放及循环设置。", "GameFontDisableSmall", 315)
+    local shareNote = Widgets.Label(right, 0, 98, "包含技能栏位、显示模式、按钮风格、缩放及全部循环设置。", "GameFontDisableSmall", 315)
     if type(shareNote.SetWordWrap) == "function" then shareNote:SetWordWrap(true) end
 
     -- Conditional TigerUI migration block (hidden unless TigerUI character data exists)
@@ -141,16 +195,20 @@ function TigerHUD.mountCompatProfilesPage(parent)
             if name then
                 local isDefault = (name == "Default")
                 row.switchBtn.profileName = name
-                row.switchBtn:SetWidth(isDefault and 315 or 246)
-                row.switchBtn.caption:SetWidth(isDefault and 300 or 232)
+                row.switchBtn:SetWidth(isDefault and 315 or 236)
+                row.switchBtn.caption:SetWidth(isDefault and 300 or 222)
                 row.switchBtn.caption:SetText(name == activeName and (name .. "（使用中）") or name)
                 Widgets.SetButtonActive(row.switchBtn, name == activeName)
                 row.delBtn.profileName = name
+                row.delBtn.caption:SetText(confirmDeleteName == name and "确认删除?" or "删除")
                 row.delBtn:SetShown(not isDefault)
                 row:Show()
             else
                 row:Hide()
             end
+        end
+        if p.resetBtn then
+            p.resetBtn.caption:SetText(confirmReset and "再次点击确认恢复默认" or "恢复当前方案默认设置")
         end
         p.profPageLabel:SetText(string.format("%d/%d", profilePage, totalProfPages))
         p.profPrevBtn:SetShown(totalProfPages > 1)

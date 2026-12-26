@@ -250,6 +250,26 @@ local NON_COMBAT_NAME_TOKENS = {
     "food", "drink", "well fed", "recently bandaged", "honorless target",
 }
 
+-- Name-token heuristic for Step 2 (uncurated SpellBook active spells):
+-- Prevents uncurated >30s / permanent class buffs (e.g. Forever-exclusive raid buffs) from leaking
+-- into combat auto-short display before OOC observation. Curated <=30s buffs (Step 1) and OOC-learned
+-- <=30s buffs (Step 3) bypass this heuristic.
+local LONG_BUFF_NAME_TOKENS = {
+    "祝福", "光环", "守护", "印记", "赐福", "奥术智慧", "奥术光辉",
+    "真言术：韧", "坚韧祷言", "神圣之灵", "精神祷言", "防护暗影", "暗影防护",
+    "魔甲术", "冰甲术", "霜甲术", "寒冰护体", "法力护盾", "恶魔皮肤", "邪甲术",
+    "形态", "姿态", "潜行", "战斗怒吼", "命令怒吼", "闪电之盾", "水之护盾", "大地之盾",
+    "荆棘术", "清晰预兆", "侦测", "漂浮术", "水上行走", "水下呼吸", "灵魂链接",
+}
+
+local function looksLikeLongBuffName(name)
+    if type(name) ~= "string" or name == "" then return false end
+    for _, tok in ipairs(LONG_BUFF_NAME_TOKENS) do
+        if name:find(tok, 1, true) then return true end
+    end
+    return false
+end
+
 local function isNonCombatAura(id, name)
     if Safe.validID(id) and NON_COMBAT_BLACKLIST_IDS[id] then return true end
     if type(name) == "string" and name ~= "" then
@@ -582,11 +602,11 @@ local function buildAutoShortSelfSet(manualExcludeSet, manualSig)
         for _, id in ipairs(seed) do addWithFamily(id) end
     end
 
-    -- 2. Active spells from current class's SpellBook tabs (lines 2..N), excluding known long/perm buffs
-    --    (automatically covers Forever-exclusive <=30s class skills on Day 1!)
+    -- 2. Active spells from current class's SpellBook tabs (lines 2..N), excluding known/long-buff heuristics
+    --    (covers Forever-exclusive <=30s class skills on Day 1 while preventing >30s raid-buff leaks)
     for id in pairs(classBook.activeIDs) do
         local nm = classBook.idToName[id]
-        if not isExcluded(id, nm) then out[id] = true end
+        if not isExcluded(id, nm) and not looksLikeLongBuffName(nm) then out[id] = true end
     end
 
     -- 3. Dynamically learned <=30s self-cast combat/class buffs for current class
@@ -1108,24 +1128,30 @@ local function getDockSpec()
     return {width = 286, x = isShaman and -15 or 15, y = 1, maxSize = DOCKED_MAX_SIZE, minSize = DOCKED_MIN_SIZE, flatSkin = false}
 end
 
+local function clampedHUDScale()
+    local s = DB and DB.Get("hud", "scale", 1.0) or 1.0
+    if not Safe.finite(s) or s <= 0 then return 1.0 end
+    return math.max(0.70, math.min(1.40, s))
+end
+
 local function applyAnchor()
     if not monitor or Safe.inCombat() then return end
     local list = watchData(false)
+    local scale = clampedHUDScale()
     monitor:ClearAllPoints()
     if type(list) == "table" and Safe.finite(list.x) and Safe.finite(list.y) then
-        monitor:SetScale(1)
+        monitor:SetScale(scale)
         monitor:SetSize(286, STANDALONE_SIZE)
-        monitor:SetPoint("CENTER", UIParent, "CENTER", list.x, list.y)
+        monitor:SetPoint("CENTER", UIParent, "CENTER", list.x / scale, list.y / scale)
     elseif isDockedToBronze(list) then
         local spec = getDockSpec()
-        local scale = DB.Get("hud", "scale", 1.0)
-        if Safe.finite(scale) then monitor:SetScale(scale) end
+        monitor:SetScale(scale)
         monitor:SetSize(spec.width, spec.maxSize)
         monitor:SetPoint("BOTTOMLEFT", attachedHUD, "TOPLEFT", spec.x, spec.y)
     else
-        monitor:SetScale(1)
+        monitor:SetScale(scale)
         monitor:SetSize(286, STANDALONE_SIZE)
-        monitor:SetPoint("CENTER", UIParent, "CENTER", 0, -145)
+        monitor:SetPoint("CENTER", UIParent, "CENTER", 0, -145 / scale)
     end
 end
 
@@ -1400,13 +1426,13 @@ local function refresh()
     local list = watchData(false)
     local hudMode = DB and DB.GetHUDMode() or "fullBronze"
     local zone1On = (not DB) or (DB.Get("hud", "zone1Enabled", true) ~= false)
-    if not zone1On or hudMode == "rotationOnly" or (hudMode == "off" and not isDetachedStandalone(list)) then
+    if not zone1On or hudMode == "rotationOnly" or hudMode == "off" then
         monitor:Hide()
         return
     end
     monitor:Show()
 
-    local isEnabled = zone1On and (not list or list.enabled ~= false)
+    local isEnabled = zone1On
     local always = not list or list.displayMode ~= "missing"
     local docked = isDockedToBronze(list)
     local dockSpec = docked and getDockSpec() or nil
@@ -1609,6 +1635,7 @@ local function finishDrag()
         end
         local list = watchData(true)
         if list then list.x, list.y = dx, y * s - py end
+        applyAnchor()
     end
 end
 
@@ -1727,18 +1754,19 @@ end
 -- === Public API ===
 
 function toolbox.getBuffMonitorEnabled()
+    if DB then
+        return DB.Get("hud", "zone1Enabled", true) ~= false
+    end
     local list, err = watchData(false)
     if not list then return nil, err end
-    if DB and DB.Get("hud", "zone1Enabled", true) == false then return false end
     return list.enabled ~= false
 end
 
 function toolbox.setBuffMonitorEnabled(value)
     if Safe.inCombat() then return false, "战斗中无法调整" end
     if type(value) ~= "boolean" then return false, "设置无效" end
-    local list, err = watchData(true)
-    if not list then return false, err end
-    list.enabled = value
+    local list = watchData(true)
+    if type(list) == "table" then list.enabled = value end
     if DB and DB.Get("hud", "zone1Enabled", true) ~= value then
         DB.Set("hud", "zone1Enabled", value)
     end
@@ -2108,11 +2136,15 @@ toolbox.Module.Register("auras.buffMonitor", {
 
 function toolbox.syncBuffMonitorVisuals(scale, alpha)
     if not monitor then return end
-    local list = watchData(false)
-    if not isDockedToBronze(list) then
+    if unlocked then
         monitor:SetAlpha(1)
-        return
+    elseif Safe.finite(alpha) then
+        monitor:SetAlpha(alpha)
     end
-    if Safe.finite(alpha) then monitor:SetAlpha(alpha) end
-    if Safe.finite(scale) and not Safe.inCombat() then monitor:SetScale(scale) end
+    if Safe.finite(scale) and not Safe.inCombat() then
+        local cur = Safe.call(monitor.GetScale, monitor)
+        if not Safe.finite(cur) or math.abs(cur - scale) > 0.001 then
+            applyAnchor()
+        end
+    end
 end

@@ -2198,15 +2198,12 @@ local function createModePill(parent)
             local m = getMode()
             local eff, cnt = getEffectiveMode(getNow(), compiledSpecKey)
             local modeText = (m == "auto")
-                and ("自动识别（当前：" .. (eff == "aoe" and "群体" or "单体") .. "，探测 " .. cnt .. " 敌）")
-                or (m == "aoe" and "手动群体 (AOE)" or "手动单体 (ST)")
-            local src = RotationAdvisor.SOURCES[compiledSpecKey] or "wowsims/forever"
+                and ("自动识别（当前：" .. (eff == "aoe" and "群体" or "单体") .. "，" .. cnt .. " 敌对目标）")
+                or (m == "aoe" and "手动群体" or "手动单体")
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-            GameTooltip:SetText("TigerHUD 战斗循环：" .. modeText)
-            GameTooltip:AddLine("数据来源：" .. src, 0.72, 0.90, 1.00)
-            GameTooltip:AddLine("点击循环切换：自动 → 单体 → 群体", 0.92, 0.86, 0.72)
-            GameTooltip:AddLine("自动多目标基于可见敌对姓名板（需按 V 开启）", 0.76, 0.72, 0.62)
-            GameTooltip:AddLine("命令：/thud rot [auto|st|aoe|debug]", 0.68, 0.64, 0.54)
+            GameTooltip:SetText("战斗循环：" .. modeText)
+            GameTooltip:AddLine("点击切换：自动 → 单体 → 群体", 0.92, 0.86, 0.72)
+            GameTooltip:AddLine("自动多目标需开启敌对姓名板（按 V）", 0.74, 0.70, 0.62)
             GameTooltip:Show()
         end
     end)
@@ -2673,6 +2670,7 @@ for _, ev in ipairs({
     "PLAYER_TALENT_UPDATE",
     "SPELL_UPDATE_COOLDOWN",
     "SPELL_UPDATE_USABLE",
+    "CURRENT_SPELL_CAST_CHANGED",
     "PLAYER_TARGET_CHANGED",
     "PLAYER_REGEN_DISABLED",
     "PLAYER_REGEN_ENABLED",
@@ -2819,6 +2817,7 @@ driver:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     if isRotationOnlyMode() and type(tickStandaloneRotation) == "function"
         and (event == "PLAYER_TARGET_CHANGED" or event == "UNIT_SPELLCAST_SUCCEEDED"
             or event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_USABLE"
+            or event == "CURRENT_SPELL_CAST_CHANGED"
             or event == "UNIT_POWER_UPDATE" or event == "PLAYER_REGEN_DISABLED"
             or event == "PLAYER_REGEN_ENABLED" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW"
             or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" or event == "PLAYER_LOGIN") then

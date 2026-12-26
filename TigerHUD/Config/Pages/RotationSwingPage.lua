@@ -146,12 +146,16 @@ function TigerHUD.mountRotationSwingPage(parent)
     if type(tip2.SetWordWrap) == "function" then tip2:SetWordWrap(true) end
 
     render = function()
-        p.rotEnabled:SetChecked(DB.Get("hud", "rotationEnabled", true) == true)
+        local rotOnly = DB.GetHUDMode() == "rotationOnly"
+        p.rotEnabled:SetDisabled(rotOnly)
+        p.rotEnabled:SetChecked(rotOnly or DB.Get("hud", "rotationEnabled", true) == true)
+        p.rotEnabled.label:SetText(rotOnly and "启用技能高亮推荐（本模式固定开启）" or "启用技能高亮推荐")
         p.rotModeSeg:SetValue(DB.Get("hud", "rotationMode", "auto"))
         p.glowSeg:SetValue(DB.Get("hud", "rotationGlowStyle", "gold"))
         p.rotOnlyHUD:SetChecked(DB.Get("hud", "rotationOnlyOnHUD", true) == true)
-        local rotOnly = DB.GetHUDMode() == "rotationOnly"
+        p.rotBadge:SetDisabled(rotOnly)
         p.rotBadge:SetChecked(rotOnly or DB.Get("hud", "rotationShowBadge", false) == true)
+        p.rotBadge.label:SetText(rotOnly and "悬浮显示下一技能（本模式固定开启）" or "悬浮显示下一技能")
         if p.rotBadgeResetBtn then
             local showReset = (rotOnly or DB.Get("hud", "rotationShowBadge", false) == true)
                 and type(TigerHUD.hasCustomRotationBadgePosition) == "function"

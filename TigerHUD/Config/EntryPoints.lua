@@ -88,7 +88,7 @@ do
             local panel = CreateFrame("Frame", "TigerHUDBlizzOptionsPanel")
             panel.name = "TigerHUD"
             Widgets.Label(panel, 20, 20, "TigerHUD", "GameFontNormalLarge")
-            Widgets.Label(panel, 20, 48, "双形态战斗 HUD 插件。", "GameFontHighlight", 520)
+            Widgets.Label(panel, 20, 48, "多形态战斗 HUD 与技能循环插件。", "GameFontHighlight", 520)
             Widgets.Label(panel, 20, 74, "快捷命令：/thud  |  /thud full  |  /thud mini  |  /thud badge  |  /thud layout", "GameFontDisableSmall", 520)
             local openBtn = Widgets.Button(panel, 136, 28, "打开配置面板", function()
                 Shell.Open("mode")
@@ -127,10 +127,10 @@ SlashCmdList.TIGERHUD = function(input)
         if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「完整界面」模式。") end
     elseif cmd == "mini" or cmd == "monitor" or cmd == "wa" or cmd == "lulu" then
         local ok, reason = DB.SetHUDMode("monitorOnly")
-        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「极简监控」形态。") end
+        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「极简监控」模式。") end
     elseif cmd == "badge" or cmd == "rotonly" then
         local ok, reason = DB.SetHUDMode("rotationOnly")
-        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「仅技能提示」形态。") end
+        if ok == false and reason then Safe.print(reason) else Safe.print("已切换至「仅技能提示」模式。") end
     elseif cmd == "off" then
         local ok, reason = DB.SetHUDMode("off")
         if ok == false and reason then Safe.print(reason) else Safe.print("已隐藏 TigerHUD。") end
