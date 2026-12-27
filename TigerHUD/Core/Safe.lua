@@ -10,6 +10,9 @@ local pcall = pcall
 local tostring = tostring
 local math_floor = math.floor
 local math_huge = math.huge
+local math_max = math.max
+local math_min = math.min
+local string_format = string.format
 
 -- Reusable zero-allocation pcall helpers (eliminate per-call inline closures!)
 local function indexField(t, k) return t[k] end
@@ -17,6 +20,27 @@ local function callIsForbidden(obj)
     local fn = obj.IsForbidden
     if type(fn) == "function" then return fn(obj) end
     return false
+end
+local function callStringFmtHealthExactPct(current, maximum, unit, curve)
+    return string_format("%.0f / %.0f (%.0f%%)", current, maximum, UnitHealthPercent(unit, true, curve))
+end
+local function callStringFmtHealthExact(current, maximum)
+    return string_format("%.0f / %.0f", current, maximum)
+end
+local function callSetFmtHealthExactPct(fs, current, maximum, unit, curve)
+    fs:SetFormattedText("%.0f / %.0f (%.0f%%)", current, maximum, UnitHealthPercent(unit, true, curve))
+end
+local function callSetFmtHealthExact(fs, current, maximum)
+    fs:SetFormattedText("%.0f / %.0f", current, maximum)
+end
+local function callSetFmtHealthAbbrevExact(fs, abbrevFn, current, maximum)
+    local sc, sm = abbrevFn(current), abbrevFn(maximum)
+    if sc == nil or sm == nil then error("abbrev nil") end
+    if (Safe.readable(sc) and sc == "") or (Safe.readable(sm) and sm == "") then error("abbrev empty") end
+    fs:SetFormattedText("%s / %s", sc, sm)
+end
+local function callSetFmtHealthPct(fs, unit, curve)
+    fs:SetFormattedText("%.0f%%", UnitHealthPercent(unit, true, curve))
 end
 
 local cachedPlayerGUID
@@ -98,7 +122,7 @@ function Safe.hideTooltipIfOwned(owner)
     end
 end
 
-function Safe.setUnitTooltip(owner, unit, anchor)
+function Safe.setUnitTooltip(owner, unit, anchor, postHook)
     if not GameTooltip or not owner or type(unit) ~= "string" then return false end
     if Safe.call(UnitExists, unit) ~= true then return false end
     if type(GameTooltip.SetOwner) ~= "function" then return false end
@@ -109,10 +133,61 @@ function Safe.setUnitTooltip(owner, unit, anchor)
             return false
         end
     end
+    if type(postHook) == "function" then
+        pcall(postHook, GameTooltip, unit)
+    end
     if type(GameTooltip.Show) == "function" then
         pcall(GameTooltip.Show, GameTooltip)
     end
     return true
+end
+
+function Safe.appendUnitHealthTooltip(tip, unit)
+    if not tip or type(unit) ~= "string" or type(tip.AddDoubleLine) ~= "function" then return end
+    local current, maximum = Safe.call2(UnitHealth, unit), Safe.call2(UnitHealthMax, unit)
+    if current == nil or maximum == nil then return end
+    if Safe.readable(current) and Safe.readable(maximum) then
+        if Safe.finite(current) and Safe.finite(maximum) and maximum > 0 then
+            local pct = math_max(0, math_min(100, math_floor(current / maximum * 100 + 0.5)))
+            pcall(tip.AddDoubleLine, tip, "生命值",
+                string_format("%d / %d (%d%%)", math_floor(current + 0.5), math_floor(maximum + 0.5), pct),
+                0.72, 0.92, 0.72, 1, 1, 1)
+        end
+        return
+    end
+    -- Interface 16001 Secret Values tooltip passthrough: try secret-safe string.format,
+    -- then fall back to direct C++ FontString:SetFormattedText on the newly added right cell.
+    local curve = CurveConstants and CurveConstants.ScaleTo100
+    local hasPct = curve and type(UnitHealthPercent) == "function"
+    if hasPct then
+        local okFmt, formatted = pcall(callStringFmtHealthExactPct, current, maximum, unit, curve)
+        if okFmt and formatted ~= nil and pcall(tip.AddDoubleLine, tip, "生命值", formatted, 0.72, 0.92, 0.72, 1, 1, 1) then
+            return
+        end
+    end
+    local okFmt, formatted = pcall(callStringFmtHealthExact, current, maximum)
+    if okFmt and formatted ~= nil and pcall(tip.AddDoubleLine, tip, "生命值", formatted, 0.72, 0.92, 0.72, 1, 1, 1) then
+        return
+    end
+    if pcall(tip.AddDoubleLine, tip, "生命值", "—", 0.72, 0.92, 0.72, 1, 1, 1) then
+        local numLines = type(tip.NumLines) == "function" and Safe.call(tip.NumLines, tip)
+        local tipName = type(tip.GetName) == "function" and Safe.call(tip.GetName, tip)
+        local rightFS = (Safe.finite(numLines) and type(tipName) == "string") and _G[tipName .. "TextRight" .. numLines] or nil
+        if rightFS and type(rightFS.SetFormattedText) == "function" then
+            local updated = (hasPct and pcall(callSetFmtHealthExactPct, rightFS, current, maximum, unit, curve))
+                or pcall(callSetFmtHealthExact, rightFS, current, maximum)
+            if not updated then
+                local abbrevFn = _G.AbbreviateNumbers
+                if type(abbrevFn) == "function" then
+                    updated = pcall(callSetFmtHealthAbbrevExact, rightFS, abbrevFn, current, maximum)
+                end
+            end
+            if not updated and hasPct then
+                pcall(callSetFmtHealthPct, rightFS, unit, curve)
+            end
+            if type(rightFS.Show) == "function" then pcall(rightFS.Show, rightFS) end
+        end
+    end
 end
 
 function Safe.setSpellTooltip(owner, spellID, anchor)

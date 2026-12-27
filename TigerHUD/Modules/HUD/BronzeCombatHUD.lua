@@ -19,7 +19,7 @@ local RotationAdvisor = toolbox.RotationAdvisor
 
 local driver = CreateFrame("Frame")
 local hud, character, dataError, unlocked, pendingInit, dragging, pendingDragStop
-local syncHUDTicker
+local syncHUDTicker, updateHealthValue
 local SLOT_COUNT = 16
 local MAX_PER_ZONE = 8
 local MEDIA = toolbox.Media.BRONZE_DIR
@@ -643,7 +643,7 @@ local function healthBar(parent, unit, x)
 
     local caption = font(textLayer, "GameFontHighlight")
     caption:SetPoint(unit == "player" and "LEFT" or "RIGHT", bar, unit == "player" and "LEFT" or "RIGHT", unit == "player" and 10 or -10, 5)
-    caption:SetWidth(152)
+    caption:SetWidth(138)
     caption:SetJustifyH(unit == "player" and "LEFT" or "RIGHT")
     if type(caption.SetWordWrap) == "function" then caption:SetWordWrap(false) end
     if type(caption.SetMaxLines) == "function" then caption:SetMaxLines(1) end
@@ -682,6 +682,9 @@ local function healthBar(parent, unit, x)
 
     local button = CreateFrame("Button", nil, panel, "SecureUnitButtonTemplate")
     button:SetAllPoints(panel)
+    if type(textLayer.GetFrameLevel) == "function" and type(button.SetFrameLevel) == "function" then
+        button:SetFrameLevel(textLayer:GetFrameLevel() + 1)
+    end
     button:EnableMouse(true)
     button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     button:SetAttribute("*type1", "target")
@@ -692,10 +695,17 @@ local function healthBar(parent, unit, x)
     hoverOverlay:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
     hoverOverlay:SetColorTexture(1, 0.93, 0.72, 0.11)
     button:SetScript("OnEnter", Safe.wrapScript("BronzeHUD.UnitEnter", function(self)
-        Safe.setUnitTooltip(self, unit, unit == "player" and "ANCHOR_TOPLEFT" or "ANCHOR_TOPRIGHT")
+        bar._hovered = true
+        if updateHealthValue then updateHealthValue(bar, unit) end
+        Safe.setUnitTooltip(self, unit, unit == "player" and "ANCHOR_TOPLEFT" or "ANCHOR_TOPRIGHT", Safe.appendUnitHealthTooltip)
     end))
     button:SetScript("OnLeave", function(self)
+        bar._hovered = false
+        if updateHealthValue then updateHealthValue(bar, unit) end
         Safe.hideTooltipIfOwned(self)
+    end)
+    button:SetScript("OnHide", function()
+        bar._hovered = false
     end)
     if unit == "target" then RegisterUnitWatch(button) end
     bar.clickButton = button
@@ -766,6 +776,24 @@ local function formatCompactHP(v)
 end
 
 -- Reusable zero-allocation pcall helpers (eliminate per-event closure churn!)
+local secretAbbrevBroken = false
+local function callFormatHealthExact(label, current, maximum)
+    label:SetFormattedText("%.0f / %.0f", current, maximum)
+end
+local function callFormatHealthRawAndPct(label, current, unit, curve)
+    label:SetFormattedText("%.0f · %.0f%%", current, UnitHealthPercent(unit, true, curve))
+end
+local function callFormatHealthAbbrevAndPct(label, abbrevFn, current, unit, curve)
+    local s = abbrevFn(current)
+    if s == nil or (Safe.readable(s) and s == "") then error("abbrev empty") end
+    label:SetFormattedText("%s · %.0f%%", s, UnitHealthPercent(unit, true, curve))
+end
+local function callFormatHealthAbbrevExact(label, abbrevFn, current, maximum)
+    local sc, sm = abbrevFn(current), abbrevFn(maximum)
+    if sc == nil or sm == nil then error("abbrev nil") end
+    if (Safe.readable(sc) and sc == "") or (Safe.readable(sm) and sm == "") then error("abbrev empty") end
+    label:SetFormattedText("%s / %s", sc, sm)
+end
 local function callFormatHealthPct(label, unit, curve)
     label:SetFormattedText("%.0f%%", UnitHealthPercent(unit, true, curve))
 end
@@ -797,20 +825,52 @@ local function readPowerPalette(colors, key)
     if Safe.tableOK(color) then return color.r, color.g, color.b end
 end
 
-local function healthPercentText(label, unit, current, maximum)
+local function healthPercentText(label, unit, current, maximum, hovered)
     local visible = percent(current, maximum)
     if visible ~= "—" then
+        if hovered then
+            Safe.setText(label, string.format("%d / %d", math.floor(current + 0.5), math.floor(maximum + 0.5)))
+            return
+        end
         local curStr = formatCompactHP(current)
         if curStr then
             Safe.setText(label, curStr .. " · " .. visible)
             return
         end
     end
-    local curve = CurveConstants and CurveConstants.ScaleTo100
-    if visible == "—" and curve and type(UnitHealthPercent) == "function" and type(label.SetFormattedText) == "function" then
+    -- Interface 16001 Secret Values C++ FontString passthrough (zero Lua arithmetic/comparison on secrets!)
+    local hasSecret = (not Safe.readable(current)) or (not Safe.readable(maximum))
+    if visible == "—" and hasSecret and type(label.SetFormattedText) == "function" then
+        local curve = CurveConstants and CurveConstants.ScaleTo100
+        local hasPct = curve and type(UnitHealthPercent) == "function"
+        local abbrevFn = (not secretAbbrevBroken) and _G.AbbreviateNumbers
+        if type(abbrevFn) ~= "function" then abbrevFn = nil end
         label._thText = nil
-        local ok = pcall(callFormatHealthPct, label, unit, curve)
-        if ok then return end
+
+        if hovered and current ~= nil and maximum ~= nil then
+            if pcall(callFormatHealthExact, label, current, maximum) then return end
+            if abbrevFn then
+                if pcall(callFormatHealthAbbrevExact, label, abbrevFn, current, maximum) then return end
+                secretAbbrevBroken = true
+                abbrevFn = nil
+            end
+        end
+
+        if current ~= nil then
+            if unit ~= "player" and abbrevFn and hasPct then
+                if pcall(callFormatHealthAbbrevAndPct, label, abbrevFn, current, unit, curve) then return end
+                secretAbbrevBroken = true
+                abbrevFn = nil
+            end
+            if hasPct and pcall(callFormatHealthRawAndPct, label, current, unit, curve) then return end
+            if maximum ~= nil and pcall(callFormatHealthExact, label, current, maximum) then return end
+            if abbrevFn and hasPct then
+                if pcall(callFormatHealthAbbrevAndPct, label, abbrevFn, current, unit, curve) then return end
+                secretAbbrevBroken = true
+            end
+        end
+
+        if hasPct and pcall(callFormatHealthPct, label, unit, curve) then return end
     end
     Safe.setText(label, visible)
 end
@@ -978,7 +1038,7 @@ local function updateHealthIdentity(bar, unit)
     return true
 end
 
-local function updateHealthValue(bar, unit)
+updateHealthValue = function(bar, unit)
     if bar._thUnitPresent == false then
         if Safe.call2(UnitExists, unit) ~= true then return end
         updateHealthIdentity(bar, unit)
@@ -988,7 +1048,7 @@ local function updateHealthValue(bar, unit)
     local current, maximum = Safe.call2(UnitHealth, unit), Safe.call2(UnitHealthMax, unit)
     local ok = pcall(setBarRangeAndValue, bar, maximum, current)
     if not ok then Safe.setMinMax(bar, 0, 1); Safe.setValue(bar, 0) end
-    healthPercentText(bar.text, unit, current, maximum)
+    healthPercentText(bar.text, unit, current, maximum, bar._hovered == true)
     updateHealthPrediction(bar, unit)
     if type(bar._onHealthUpdated) == "function" then
         bar._onHealthUpdated(bar, current, maximum)

@@ -2174,6 +2174,202 @@ do
             "Clicking zone2ActiveOnlyToggle updates zone2ActiveOnly setting cleanly")
     end
 
+    -- Exact HP display & mouseover tooltip (readable + Interface 16001 Secret Values passthrough)
+    do
+        local curHP, maxHP = 5000, 5000
+        local tgtCur, tgtMax = 12400, 15000
+        local totCur, totMax = 3800, 4000
+        local hp = makeEnv({
+            class = "WARRIOR",
+            talents = {17, 34, 0},
+            learned = {[23881]=true, [1680]=true},
+            spellNames = {[23881]="嗜血", [1680]="旋风斩"},
+        })
+        hp.env.UnitExists = function(u) return u == "player" or u == "target" or u == "targettarget" end
+        hp.env.UnitHealth = function(u)
+            if u == "player" then return curHP
+            elseif u == "target" then return tgtCur
+            elseif u == "targettarget" then return totCur end
+            return 0
+        end
+        hp.env.UnitHealthMax = function(u)
+            if u == "player" then return maxHP
+            elseif u == "target" then return tgtMax
+            elseif u == "targettarget" then return totMax end
+            return 0
+        end
+
+        local doubleLines = {}
+        local tipLineCount = 0
+        local rightFSList = {}
+        local tipOwner = nil
+        local function unwrapVal(v)
+            if type(v) == "table" and v.__secret then return v.val end
+            return v
+        end
+        local function makeRightFS()
+            local fs = {
+                _text = "",
+                _shown = false,
+                SetText = function(self, t) self._text = tostring(t or "") end,
+                GetText = function(self) return self._text end,
+                SetFormattedText = function(self, fmt, ...)
+                    local args = {...}
+                    for i = 1, #args do args[i] = unwrapVal(args[i]) end
+                    self._text = string.format(fmt, unpack(args))
+                end,
+                Show = function(self) self._shown = true end,
+                Hide = function(self) self._shown = false end,
+                IsShown = function(self) return self._shown end,
+            }
+            return fs
+        end
+        hp.env.GameTooltip = {
+            GetName = function() return "GameTooltip" end,
+            SetOwner = function(_, o) tipOwner = o; tipLineCount = 0; doubleLines = {} end,
+            IsOwned = function(_, o) return tipOwner == o end,
+            SetUnit = function() tipLineCount = 2 end,
+            NumLines = function() return tipLineCount end,
+            AddDoubleLine = function(_, left, right)
+                -- Simulate WoW rejecting raw secret tables if passed directly to AddDoubleLine
+                if type(right) == "table" and right.__secret then error("secret value forbidden") end
+                tipLineCount = tipLineCount + 1
+                local fs = makeRightFS()
+                fs._text = tostring(right or "")
+                fs._shown = (right ~= nil and right ~= "")
+                rightFSList[tipLineCount] = fs
+                hp.env["GameTooltipTextRight" .. tipLineCount] = fs
+                doubleLines[#doubleLines + 1] = {left = left, right = right, line = tipLineCount}
+            end,
+            Show = function() end,
+            Hide = function() tipOwner = nil end,
+        }
+
+        hp.fire("PLAYER_LOGIN")
+        hp.fire("PLAYER_ENTERING_WORLD")
+        hp.tick(0.5)
+
+        local frame = hp.env.TigerHUDFrame
+        -- 1. Readable HP bar: compact default, exact current/max on hover + tooltip line, live update while hovered
+        check(frame.player.text:GetText() == "5000 · 100%",
+            "Readable player bar defaults to compact HP + % (got " .. tostring(frame.player.text:GetText()) .. ")")
+        check(frame.target.text:GetText() == "12.4k · 83%",
+            "Readable target bar defaults to compact k-format HP + % (got " .. tostring(frame.target.text:GetText()) .. ")")
+
+        frame.player.clickButton._scripts.OnEnter(frame.player.clickButton)
+        check(frame.player.text:GetText() == "5000 / 5000",
+            "Hovering readable player bar switches bar text to exact current / max (got " .. tostring(frame.player.text:GetText()) .. ")")
+        check(#doubleLines == 1 and doubleLines[1].left == "生命值" and doubleLines[1].right == "5000 / 5000 (100%)",
+            "Hovering readable player bar appends exact 生命值 tooltip row (got " .. tostring(doubleLines[1] and doubleLines[1].right) .. ")")
+
+        -- Live health change while hovered keeps exact format
+        curHP = 3240
+        hp.fire("UNIT_HEALTH", "player")
+        check(frame.player.text:GetText() == "3240 / 5000",
+            "UNIT_HEALTH while hovered updates exact current / max live (got " .. tostring(frame.player.text:GetText()) .. ")")
+
+        -- Leaving restores compact format
+        frame.player.clickButton._scripts.OnLeave(frame.player.clickButton)
+        check(frame.player.text:GetText() == "3240 · 65%",
+            "Leaving player bar restores compact HP + % immediately (got " .. tostring(frame.player.text:GetText()) .. ")")
+
+        -- Target hover shows un-abbreviated integer HP + tooltip line
+        frame.target.clickButton._scripts.OnEnter(frame.target.clickButton)
+        check(frame.target.text:GetText() == "12400 / 15000",
+            "Hovering target bar switches from 12.4k to exact 12400 / 15000 (got " .. tostring(frame.target.text:GetText()) .. ")")
+        check(#doubleLines == 1 and doubleLines[1].right == "12400 / 15000 (83%)",
+            "Hovering target bar appends exact 生命值 tooltip row (got " .. tostring(doubleLines[1] and doubleLines[1].right) .. ")")
+        frame.target.clickButton._scripts.OnLeave(frame.target.clickButton)
+        check(frame.target.text:GetText() == "12.4k · 83%",
+            "Leaving target bar restores 12.4k · 83% (got " .. tostring(frame.target.text:GetText()) .. ")")
+
+        -- Target-of-Target hover also appends 生命值 line to tooltip
+        if frame.targetOfTarget then
+            frame.targetOfTarget._scripts.OnEnter(frame.targetOfTarget)
+            check(#doubleLines == 1 and doubleLines[1].left == "生命值" and doubleLines[1].right == "3800 / 4000 (95%)",
+                "Hovering Target-of-Target appends exact 生命值 tooltip row (got " .. tostring(doubleLines[1] and doubleLines[1].right) .. ")")
+            frame.targetOfTarget._scripts.OnLeave(frame.targetOfTarget)
+        end
+
+        -- Readable 0 / 0 edge case never leaks "0 / 0" onto bar or tooltip
+        curHP, maxHP = 0, 0
+        hp.fire("UNIT_HEALTH", "player")
+        check(frame.player.text:GetText() == "—",
+            "Readable 0 / 0 HP falls back to — instead of 0 / 0 (got " .. tostring(frame.player.text:GetText()) .. ")")
+        frame.player.clickButton._scripts.OnEnter(frame.player.clickButton)
+        check(#doubleLines == 0, "Readable 0 / 0 HP skips adding bogus 0 / 0 tooltip row")
+        frame.player.clickButton._scripts.OnLeave(frame.player.clickButton)
+
+        -- 2. Interface 16001 Secret Values C++ SetFormattedText passthrough
+        local function mkSecret(val) return {__secret = true, val = val} end
+        local origIsSecret = hp.env.issecretvalue
+        hp.env.issecretvalue = function(v)
+            return (type(v) == "table" and v.__secret == true) or origIsSecret(v)
+        end
+        hp.env.CurveConstants = {ScaleTo100 = {}}
+        hp.env.UnitHealthPercent = function(u)
+            if u == "player" then return mkSecret(math.floor(unwrapVal(curHP) / unwrapVal(maxHP) * 100 + 0.5)) end
+            if u == "target" then return mkSecret(math.floor(unwrapVal(tgtCur) / unwrapVal(tgtMax) * 100 + 0.5)) end
+            return mkSecret(0)
+        end
+        hp.env.AbbreviateNumbers = function(v)
+            local n = unwrapVal(v)
+            if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+            if n >= 1000 then return string.format("%.1fk", n / 1000) end
+            return tostring(n)
+        end
+        -- Upgrade player/target FontString:SetFormattedText to mirror C++ secret-number passthrough
+        for _, fs in ipairs({frame.player.text, frame.target.text}) do
+            fs.SetFormattedText = function(self, fmt, ...)
+                local args = {...}
+                for i = 1, #args do args[i] = unwrapVal(args[i]) end
+                self._text = string.format(fmt, unpack(args))
+            end
+        end
+
+        curHP, maxHP = mkSecret(4825), mkSecret(5120)
+        tgtCur, tgtMax = mkSecret(2400000), mkSecret(2890000)
+        hp.fire("UNIT_HEALTH", "player")
+        hp.fire("UNIT_HEALTH", "target")
+
+        check(frame.player.text:GetText() == "4825 · 94%",
+            "16001 Secret Values: player bar displays exact integer HP + % via C++ SetFormattedText (got " .. tostring(frame.player.text:GetText()) .. ")")
+        check(frame.target.text:GetText() == "2.4M · 83%",
+            "16001 Secret Values: target bar uses AbbreviateNumbers + % for raid bosses (got " .. tostring(frame.target.text:GetText()) .. ")")
+
+        -- Hover player under Secret Values: bar switches to exact current/max & tooltip right FS renders exact HP + %
+        frame.player.clickButton._scripts.OnEnter(frame.player.clickButton)
+        check(frame.player.text:GetText() == "4825 / 5120",
+            "16001 Secret Values: hovering player bar switches to exact 4825 / 5120 (got " .. tostring(frame.player.text:GetText()) .. ")")
+        local tipRight = #doubleLines >= 1 and rightFSList[doubleLines[1].line]
+        check(tipRight and tipRight:IsShown() and tipRight:GetText() == "4825 / 5120 (94%)",
+            "16001 Secret Values: hovering player bar populates GameTooltip right FontString via C++ SetFormattedText (got " .. tostring(tipRight and tipRight:GetText()) .. ")")
+
+        -- Live secret HP update while hovered stays exact
+        curHP = mkSecret(3100)
+        hp.fire("UNIT_HEALTH", "player")
+        check(frame.player.text:GetText() == "3100 / 5120",
+            "16001 Secret Values: live UNIT_HEALTH while hovered updates exact 3100 / 5120 (got " .. tostring(frame.player.text:GetText()) .. ")")
+
+        frame.player.clickButton._scripts.OnLeave(frame.player.clickButton)
+        check(frame.player.text:GetText() == "3100 · 61%",
+            "16001 Secret Values: leaving player bar restores 3100 · 61% (got " .. tostring(frame.player.text:GetText()) .. ")")
+
+        -- Hover target under Secret Values: switches from 2.4M to exact integer HP + tooltip line
+        frame.target.clickButton._scripts.OnEnter(frame.target.clickButton)
+        check(frame.target.text:GetText() == "2400000 / 2890000",
+            "16001 Secret Values: hovering target bar switches to exact 2400000 / 2890000 (got " .. tostring(frame.target.text:GetText()) .. ")")
+        local tgtTipRight = #doubleLines >= 1 and rightFSList[doubleLines[1].line]
+        check(tgtTipRight and tgtTipRight:IsShown() and tgtTipRight:GetText() == "2400000 / 2890000 (83%)",
+            "16001 Secret Values: hovering target bar populates GameTooltip right FontString (got " .. tostring(tgtTipRight and tgtTipRight:GetText()) .. ")")
+        frame.target.clickButton._scripts.OnLeave(frame.target.clickButton)
+        check(frame.target.text:GetText() == "2.4M · 83%",
+            "16001 Secret Values: leaving target bar restores 2.4M · 83% (got " .. tostring(frame.target.text:GetText()) .. ")")
+
+        local _, hpErrCount = hp.addon.Safe.getErrors()
+        check(hpErrCount == 0, "Zero runtime errors during readable & 16001 Secret Values HP hover tests (got " .. tostring(hpErrCount) .. ")")
+    end
+
     -- Static LuaJIT bytecode undefined-global gate across ALL addon files in TigerHUD.toc
     local okBC, bc = pcall(require, "jit.bc")
     if okBC and bc then
