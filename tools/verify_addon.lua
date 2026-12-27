@@ -2094,6 +2094,86 @@ do
     local repeatEvOK = pcall(p5.fire, "SPELL_UPDATE_COOLDOWN")
     check(repeatEvOK == true, "Subsequent events after class pruning run cleanly with zero errors")
 
+    -- TargetDebuffZone active-only mode (hide grey missing presets, show only active debuffs)
+    do
+        local targetDebuffs = {}
+        local dz = makeEnv({
+            class = "WARRIOR",
+            talents = {17, 34, 0},
+            learned = {[7386]=true, [772]=true, [1160]=true, [23881]=true},
+            spellNames = {[7386]="破甲攻击", [772]="撕裂", [1160]="挫志怒吼", [23881]="嗜血"},
+            spellBook = {
+                {id=7386, name="破甲攻击"}, {id=772, name="撕裂"},
+                {id=1160, name="挫志怒吼"}, {id=23881, name="嗜血"},
+            },
+            targetExists = true, targetEnemy = true,
+        })
+        dz.env.C_UnitAuras.GetAuraDataBySpellName = function(unit, name, filter)
+            if unit == "target" and filter == "HARMFUL" then return targetDebuffs[name] end
+            return nil
+        end
+        dz.fire("PLAYER_LOGIN")
+        dz.fire("PLAYER_ENTERING_WORLD")
+        dz.addon.importHUDZonesTable({zone2 = {7386, 772, 1160}})
+        local z2 = dz.addon.getTargetDebuffZoneFrame()
+
+        -- Default OFF: all 3 preset debuffs shown as grey missing placeholders with "补"
+        check(dz.addon.getTargetDebuffActiveOnly() == false, "zone2ActiveOnly defaults to false")
+        check(z2.tiles[1]:IsShown() and z2.tiles[2]:IsShown() and z2.tiles[3]:IsShown(),
+            "Default mode shows all 3 configured debuff slots even when missing")
+        check(z2.tiles[1].wantMissingCue == true and z2.tiles[2].wantMissingCue == true,
+            "Default mode marks missing debuffs with '补' reminder cue")
+
+        -- Enable active-only mode with NO active debuffs on target -> 0 tiles shown, 0 grey placeholders!
+        local okSet = dz.addon.setTargetDebuffActiveOnly(true)
+        check(okSet == true and dz.addon.getTargetDebuffActiveOnly() == true,
+            "setTargetDebuffActiveOnly(true) enables active-only target debuff mode")
+        check(not z2.tiles[1]:IsShown() and not z2.tiles[2]:IsShown() and not z2.tiles[3]:IsShown(),
+            "Active-only mode hides all grey missing preset tiles when target has no matching debuffs")
+
+        -- Apply ONLY the 2nd preset debuff (撕裂 772) -> packs cleanly into tile[1] with full color & no "补", tiles 2..3 hidden!
+        targetDebuffs["撕裂"] = {spellId = 772, name = "撕裂", duration = 15, expirationTime = 1015, applications = 1}
+        dz.fire("UNIT_AURA", "target")
+        check(z2.tiles[1]:IsShown() and z2.tiles[1].spellID == 772 and z2.tiles[1].wantMissingCue == false,
+            "Active-only mode packs active debuff 撕裂 (772) into first visible slot with zero gap and no missing cue")
+        check(not z2.tiles[2]:IsShown() and not z2.tiles[3]:IsShown(),
+            "Active-only mode keeps inactive preset debuffs (7386, 1160) completely hidden")
+
+        -- Clear debuff -> tile[1] hides immediately
+        targetDebuffs["撕裂"] = nil
+        dz.fire("UNIT_AURA", "target")
+        check(not z2.tiles[1]:IsShown(), "Active-only mode immediately hides tile when debuff expires")
+
+        -- LayoutEdit still displays handle + editBox outline when active-only hides all tiles
+        dz.addon.LayoutEdit.SetEditing(true)
+        check(z2.handle:IsShown() and z2.editBox and z2.editBox:IsShown(),
+            "LayoutEdit shows handle and editBox outline for Zone 2 even in active-only mode with 0 active debuffs")
+        dz.addon.LayoutEdit.SetEditing(false)
+        check(not z2.editBox:IsShown(), "Exiting LayoutEdit hides Zone 2 editBox outline")
+
+        -- THUD1 share string da= roundtrip
+        local sActive = dz.addon.DB.ExportHUDString()
+        check(sActive:find("da=1", 1, true) ~= nil, "THUD1 export encodes da=1 when zone2ActiveOnly is enabled")
+        dz.addon.setTargetDebuffActiveOnly(false)
+        local sNormal = dz.addon.DB.ExportHUDString()
+        check(sNormal:find("da=0", 1, true) ~= nil, "THUD1 export encodes da=0 when zone2ActiveOnly is disabled")
+        check(z2.tiles[1]:IsShown() and z2.tiles[2]:IsShown() and z2.tiles[3]:IsShown(),
+            "Disabling active-only mode restores all 3 preset tiles immediately")
+        dz.addon.DB.ImportHUDString(sActive)
+        check(dz.addon.getTargetDebuffActiveOnly() == true, "THUD1 import restores da=1 accurately")
+
+        -- ZonesLayoutPage UI toggle visibility & click binding on Zone 2 tab
+        dz.addon.Shell.Open("zones")
+        local zp = dz.env.TigerHUDMainFrame.viewport._children[1]
+        zp.zoneTabs.zone2._scripts.OnClick(zp.zoneTabs.zone2, "LeftButton")
+        check(zp.zone2ActiveOnlyToggle and zp.zone2ActiveOnlyToggle:IsShown() and not zp.autoShortBuffToggle:IsShown(),
+            "Selecting Zone 2 tab in 技能栏位 shows zone2ActiveOnlyToggle and hides Zone 1 toggle")
+        check(zp.zone2ActiveOnlyToggle:GetChecked() == true, "zone2ActiveOnlyToggle reflects current true state")
+        zp.zone2ActiveOnlyToggle._scripts.OnClick(zp.zone2ActiveOnlyToggle, "LeftButton")
+        check(dz.addon.getTargetDebuffActiveOnly() == false,
+            "Clicking zone2ActiveOnlyToggle updates zone2ActiveOnly setting cleanly")
+    end
+
     -- Static LuaJIT bytecode undefined-global gate across ALL addon files in TigerHUD.toc
     local okBC, bc = pcall(require, "jit.bc")
     if okBC and bc then

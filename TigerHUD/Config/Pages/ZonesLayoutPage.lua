@@ -705,6 +705,22 @@ function TigerHUD.mountZonesLayoutPage(parent)
     end)
     p.autoShortBuffToggle:Hide()
 
+    p.zone2ActiveOnlyToggle = Widgets.Toggle(left, 0, 362, 320, "仅显示已生效减益（隐藏灰色未生效预设）", function(self)
+        if Safe.inCombat() then
+            if Shell then Shell.SetStatus("战斗中无法调整目标减益显示方式") end
+            render()
+            return
+        end
+        local on = self:GetChecked() == true
+        if type(TigerHUD.setTargetDebuffActiveOnly) == "function" then
+            TigerHUD.setTargetDebuffActiveOnly(on)
+        else
+            DB.Set("hud", "zone2ActiveOnly", on)
+        end
+        render()
+    end)
+    p.zone2ActiveOnlyToggle:Hide()
+
     local dragNote = Widgets.Label(left, 0, 364, "", "GameFontDisableSmall", 320)
     if type(dragNote.SetWordWrap) == "function" then dragNote:SetWordWrap(true) end
     p.dragNote = dragNote
@@ -928,11 +944,24 @@ function TigerHUD.mountZonesLayoutPage(parent)
                 p.autoShortBuffToggle:SetChecked(DB.Get("hud", "buffAutoSelfShort", true) ~= false)
             end
         end
+        if p.zone2ActiveOnlyToggle then
+            local isZ2 = (selectedZoneKey == "zone2")
+            p.zone2ActiveOnlyToggle:SetShown(isZ2)
+            if isZ2 then
+                p.zone2ActiveOnlyToggle:SetChecked(DB.Get("hud", "zone2ActiveOnly", false) == true)
+            end
+        end
         if p.dragNote then
             p.dragNote:ClearAllPoints()
             if selectedZoneKey == "zone1" then
                 p.dragNote:SetPoint("TOPLEFT", left, "TOPLEFT", 0, -390)
                 p.dragNote:SetText("他人增益默认不自动显示，可在右侧按名称或 ID 手动添加。")
+            elseif selectedZoneKey == "zone2" then
+                p.dragNote:SetPoint("TOPLEFT", left, "TOPLEFT", 0, -390)
+                local activeOnly = DB.Get("hud", "zone2ActiveOnly", false) == true
+                p.dragNote:SetText(activeOnly
+                    and "仅目标身上存在上方预设减益时显示，不显示灰色「补」提醒。"
+                    or "未生效时灰显并提示「补」；勾选上方可仅在生效时显示。")
             else
                 p.dragNote:SetPoint("TOPLEFT", left, "TOPLEFT", 0, -364)
                 p.dragNote:SetText("支持从右侧、法术书或宏拖入；拖动槽位可换位、跨组或清空。\n屏幕技能栏按住 Shift + 左键拖动也可直接换位或移除。")

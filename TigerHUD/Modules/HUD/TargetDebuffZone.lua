@@ -18,11 +18,21 @@ local MEDIA = TigerHUD.Media.BRONZE_DIR
 local MAX_DEBUFFS = 8
 local MAX_SIZE = 46
 local MIN_SIZE = 30
+local EMPTY_FILTER_SENTINEL = {[1] = true}
 
 local containerFrame
 local attachedHUD
 local unlocked, dragging = false, false
 local getDurationFormatter = Safe.getDurationFormatter
+
+local activeFlowReady = false
+local activeFlowAttempted = false
+local activeFlowFailed = false
+local activeFlowHost, activeFlowContainer
+local activeFlowButtons = {}
+local activeFlowLastSig, activeFlowLastLayoutSig, activeFlowLastStyleSig
+local currentFlowSize = MAX_SIZE
+local currentFlowStyle = nil
 
 local function getSavedPos()
     if type(TigerHUD.getHUDZonePosition) == "function" then
@@ -40,6 +50,24 @@ end
 
 local function isEnabled()
     return DB.Get("hud", "zone2Enabled", true) == true
+end
+
+local function isActiveOnly()
+    return DB and DB.Get("hud", "zone2ActiveOnly", false) == true
+end
+
+function TigerHUD.getTargetDebuffActiveOnly()
+    return isActiveOnly()
+end
+
+function TigerHUD.setTargetDebuffActiveOnly(value)
+    if Safe.inCombat() then return false, "战斗中无法调整目标减益显示方式" end
+    if type(value) ~= "boolean" then return false, "设置无效" end
+    DB.Set("hud", "zone2ActiveOnly", value)
+    if type(TigerHUD.refreshTargetDebuffZone) == "function" then
+        TigerHUD.refreshTargetDebuffZone()
+    end
+    return true
 end
 
 local function hasHostileTarget()
@@ -247,6 +275,230 @@ local function ensureNativeSlot(tile, id, auraIDs)
     return true
 end
 
+local function applyFlowButtonSkin(btn, styleOrFlat)
+    if not btn then return end
+    local style = type(styleOrFlat) == "table" and styleOrFlat or nil
+    local flatSkin = style and (style.flat == true) or (styleOrFlat == true)
+    local frameTex = (style and style.frame) or (MEDIA .. "SlotFrame.tga")
+    if btn.border then
+        btn.border:SetTexture(frameTex)
+        if style and style.id ~= "bronze" then
+            btn.border:SetVertexColor(1, 1, 1, 1)
+        else
+            btn.border:SetVertexColor(0.95, 0.84, 0.56, 1)
+        end
+        btn.border:SetShown(not flatSkin)
+    end
+    if btn.flatBorder and btn.flatInner then
+        btn.flatBorder:SetShown(flatSkin)
+        btn.flatInner:SetShown(flatSkin)
+        btn.flatInner:SetColorTexture(0.75, 0.62, 0.34, 0.85)
+    end
+end
+
+local function initActiveFlowButton(frame, size, style)
+    frame:SetSize(size, size)
+    pcall(frame.EnableMouse, frame, true)
+    if type(frame.SetMouseClickEnabled) == "function" then pcall(frame.SetMouseClickEnabled, frame, false) end
+    if type(frame.EnableMouseMotion) == "function" then pcall(frame.EnableMouseMotion, frame, true) end
+    if type(frame.SetHideTooltipInCombat) == "function" then pcall(frame.SetHideTooltipInCombat, frame, false) end
+
+    local bg = frame:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.06, 0.05, 0.04, 1)
+    local flatBorder = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+    flatBorder:SetAllPoints()
+    flatBorder:SetColorTexture(0.02, 0.02, 0.02, 0.96)
+    flatBorder:Hide()
+    local flatInner = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
+    flatInner:SetPoint("TOPLEFT", 1, -1); flatInner:SetPoint("BOTTOMRIGHT", -1, 1)
+    flatInner:Hide()
+
+    local image = frame:CreateTexture(nil, "ARTWORK")
+    image:SetPoint("TOPLEFT", 2, -2); image:SetPoint("BOTTOMRIGHT", -2, 2)
+    image:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    frame:SetIcon(image)
+
+    local border = frame:CreateTexture(nil, "OVERLAY")
+    border:SetAllPoints()
+    border:SetTexture(MEDIA .. "SlotFrame.tga")
+
+    local cooldown = CreateFrame("Cooldown", nil, frame, "CooldownFrameTemplate")
+    cooldown:SetAllPoints(image); cooldown:EnableMouse(false)
+    if type(cooldown.SetDrawSwipe) == "function" then cooldown:SetDrawSwipe(false) end
+    if type(cooldown.SetDrawEdge) == "function" then cooldown:SetDrawEdge(false) end
+    if type(cooldown.SetHideCountdownNumbers) == "function" then cooldown:SetHideCountdownNumbers(true) end
+    if type(frame.SetDurationCooldown) == "function" then
+        pcall(frame.SetDurationCooldown, frame, cooldown)
+    end
+
+    local headerBg = frame:CreateTexture(nil, "BACKGROUND")
+    headerBg:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", -1, 0)
+    headerBg:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", 1, 0)
+    headerBg:SetHeight(18)
+    headerBg:SetColorTexture(0.07, 0.06, 0.05, 1.0)
+    local headerTop = frame:CreateTexture(nil, "BORDER")
+    headerTop:SetPoint("TOPLEFT", headerBg, "TOPLEFT", 0, 0)
+    headerTop:SetPoint("TOPRIGHT", headerBg, "TOPRIGHT", 0, 0)
+    headerTop:SetHeight(1)
+    headerTop:SetColorTexture(0.95, 0.80, 0.42, 0.90)
+
+    local formatter = getDurationFormatter()
+    if formatter and type(frame.SetDurationText) == "function" then
+        local duration = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        duration:SetPoint("CENTER", headerBg, "CENTER", 0, 0)
+        duration:SetShadowColor(0, 0, 0, 1); duration:SetShadowOffset(1, -1)
+        if not pcall(frame.SetDurationText, frame, duration, {textFormatter = formatter}) then
+            duration:Hide()
+        end
+    end
+
+    local count = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    count:SetPoint("BOTTOMRIGHT", -2, 2)
+    count:SetTextColor(1, 0.95, 0.72)
+    count:SetShadowColor(0, 0, 0, 1); count:SetShadowOffset(1, -1)
+    if type(frame.SetApplicationCount) == "function" then
+        pcall(frame.SetApplicationCount, frame, count, nil)
+    end
+
+    frame.border, frame.flatBorder, frame.flatInner = border, flatBorder, flatInner
+    applyFlowButtonSkin(frame, style)
+    activeFlowButtons[#activeFlowButtons + 1] = frame
+end
+
+local function sortedIDSignature(idSet)
+    if type(idSet) ~= "table" or next(idSet) == nil then return "" end
+    local sorted = {}
+    for sid in pairs(idSet) do sorted[#sorted + 1] = sid end
+    table.sort(sorted)
+    return table.concat(sorted, ",")
+end
+
+local function ensureActiveFlowContainer(anchorPt, growX, availW, tileSize, gap, maxCount, unionAuraIDs, style)
+    if Safe.inCombat() then return activeFlowReady end
+    if activeFlowFailed then return false end
+
+    currentFlowSize = tileSize
+    currentFlowStyle = style
+    local hasAny = type(unionAuraIDs) == "table" and next(unionAuraIDs) ~= nil
+    local filterSet = hasAny and unionAuraIDs or EMPTY_FILTER_SENTINEL
+    local filterSig = hasAny and sortedIDSignature(unionAuraIDs) or "OFF"
+    local layoutSig = string.format("%s:%d:%d:%d:%d:%d", anchorPt, growX, math.floor(availW), tileSize, gap, maxCount)
+    local styleSig = type(style) == "table" and (style.id or (style.flat and "flat" or "bronze")) or (style == true and "flat" or "bronze")
+
+    if activeFlowReady and activeFlowContainer then
+        if activeFlowLastSig ~= filterSig then
+            local ok = pcall(activeFlowContainer.SetAuraGroupCandidateFilters, activeFlowContainer, "activeDebuffs", {includeSpellIDs = filterSet})
+            if not ok then
+                pcall(activeFlowContainer.SetEnabled, activeFlowContainer, false)
+                if activeFlowHost then activeFlowHost:Hide() end
+                activeFlowReady, activeFlowFailed = false, true
+                return false
+            end
+            activeFlowLastSig = filterSig
+        end
+        if activeFlowLastLayoutSig ~= layoutSig then
+            activeFlowHost:SetSize(math.max(tileSize, availW), tileSize)
+            activeFlowHost:ClearAllPoints()
+            activeFlowHost:SetPoint(anchorPt, containerFrame, anchorPt, 0, 0)
+            pcall(activeFlowContainer.ClearAllPoints, activeFlowContainer)
+            pcall(activeFlowContainer.SetPoint, activeFlowContainer, anchorPt, activeFlowHost, anchorPt, 0, 0)
+            pcall(activeFlowContainer.SetFlowLayoutAnchorPoint, activeFlowContainer, anchorPt)
+            pcall(activeFlowContainer.SetFlowLayoutGrowthDirection, activeFlowContainer, growX, 1)
+            pcall(activeFlowContainer.SetFlowLayoutMaximumLineSize, activeFlowContainer, availW + 2)
+            if type(activeFlowContainer.SetAuraGroupLayout) == "function" then
+                pcall(activeFlowContainer.SetAuraGroupLayout, activeFlowContainer, "activeDebuffs",
+                    {elementWidth = tileSize, elementHeight = tileSize, elementSpacing = gap})
+            end
+            if type(activeFlowContainer.SetAuraGroupMaxFrameCount) == "function" then
+                pcall(activeFlowContainer.SetAuraGroupMaxFrameCount, activeFlowContainer, "activeDebuffs", maxCount)
+            end
+            for i = 1, #activeFlowButtons do
+                activeFlowButtons[i]:SetSize(tileSize, tileSize)
+            end
+            activeFlowLastLayoutSig = layoutSig
+        end
+        if activeFlowLastStyleSig ~= styleSig then
+            for i = 1, #activeFlowButtons do
+                applyFlowButtonSkin(activeFlowButtons[i], style)
+            end
+            activeFlowLastStyleSig = styleSig
+        end
+        if hasAny then
+            pcall(activeFlowContainer.SetEnabled, activeFlowContainer, true)
+            activeFlowHost:Show()
+            if type(activeFlowContainer.UpdateAllAuras) == "function" then
+                pcall(activeFlowContainer.UpdateAllAuras, activeFlowContainer)
+            end
+        else
+            pcall(activeFlowContainer.SetEnabled, activeFlowContainer, false)
+            activeFlowHost:Hide()
+        end
+        return true
+    end
+
+    if activeFlowAttempted then return false end
+    activeFlowAttempted = true
+    if C_AddOns and type(C_AddOns.IsAddOnLoaded) == "function"
+        and type(C_AddOns.LoadAddOn) == "function"
+        and Safe.call(C_AddOns.IsAddOnLoaded, "Blizzard_AuraContainer") ~= true then
+        pcall(C_AddOns.LoadAddOn, "Blizzard_AuraContainer")
+    end
+
+    local host, container
+    local ok = pcall(function()
+        host = CreateFrame("Frame", nil, containerFrame, "DisableUntrustedLayoutScriptsTemplate")
+        host:SetSize(math.max(tileSize, availW), tileSize)
+        host:SetPoint(anchorPt, containerFrame, anchorPt, 0, 0)
+        host:EnableMouse(false)
+        if type(containerFrame.GetFrameLevel) == "function" then
+            host:SetFrameLevel(containerFrame:GetFrameLevel() + 2)
+        end
+        container = CreateFrame("AuraContainer", nil, host, "CustomAuraContainerTemplate")
+        assert(type(container.AddAuraGroup) == "function"
+            and type(container.SetAuraGroupCandidateFilters) == "function"
+            and type(container.SetUnit) == "function"
+            and type(container.SetEnabled) == "function")
+        container:SetPoint(anchorPt, host, anchorPt, 0, 0)
+        container:SetFlowLayoutAnchorPoint(anchorPt)
+        container:SetFlowLayoutGrowthDirection(growX, 1)
+        container:SetFlowLayoutMaximumLineSize(availW + 2)
+        container:AddAuraGroup("activeDebuffs", "HARMFUL", {
+            maxFrameCount = maxCount,
+            candidateFilters = {includeSpellIDs = filterSet},
+            layout = {elementWidth = tileSize, elementHeight = tileSize, elementSpacing = gap},
+            initializeFrame = function(frame)
+                initActiveFlowButton(frame, currentFlowSize, currentFlowStyle)
+            end,
+        })
+        container:SetAuraGroupCandidateFilters("activeDebuffs", {includeSpellIDs = filterSet})
+        container:SetUnit("target")
+        container:SetEnabled(hasAny)
+    end)
+    if not ok or not host or not container then
+        if container then pcall(container.SetEnabled, container, false) end
+        if host then pcall(host.Hide, host) end
+        activeFlowFailed = true
+        return false
+    end
+    activeFlowHost, activeFlowContainer = host, container
+    activeFlowReady = true
+    activeFlowLastSig = filterSig
+    activeFlowLastLayoutSig = layoutSig
+    activeFlowLastStyleSig = styleSig
+    if hasAny then host:Show() else host:Hide() end
+    return true
+end
+
+local function disableActiveFlowContainer()
+    if activeFlowContainer and not Safe.inCombat() then
+        pcall(activeFlowContainer.SetEnabled, activeFlowContainer, false)
+    end
+    if activeFlowHost and not Safe.inCombat() then
+        activeFlowHost:Hide()
+    end
+end
+
 local function clearFallbackTime(tile)
     tile:SetScript("OnUpdate", nil)
     tile.expirationTime = nil
@@ -333,13 +585,22 @@ local function refreshVisibilityOnly()
     if containerFrame.handle then
         containerFrame.handle:SetShown(editVisible)
     end
+    if containerFrame.editBox then
+        containerFrame.editBox:SetShown(editVisible and isActiveOnly())
+    end
     if show then
-        for i = 1, containerFrame.activeCount do
-            local tile = containerFrame.tiles[i]
-            if tile and tile.nativeContainer and type(tile.nativeContainer.UpdateAllAuras) == "function" then
-                pcall(tile.nativeContainer.UpdateAllAuras, tile.nativeContainer)
+        if activeFlowReady and activeFlowContainer and activeFlowHost and activeFlowHost:IsShown() then
+            if type(activeFlowContainer.UpdateAllAuras) == "function" then
+                pcall(activeFlowContainer.UpdateAllAuras, activeFlowContainer)
             end
-            syncMissingLabel(tile)
+        else
+            for i = 1, containerFrame.activeCount do
+                local tile = containerFrame.tiles[i]
+                if tile and tile.nativeContainer and type(tile.nativeContainer.UpdateAllAuras) == "function" then
+                    pcall(tile.nativeContainer.UpdateAllAuras, tile.nativeContainer)
+                end
+                syncMissingLabel(tile)
+            end
         end
     end
 end
@@ -347,6 +608,7 @@ end
 function TigerHUD.refreshTargetDebuffZone()
     if not containerFrame or not attachedHUD then return end
     local enabled = isEnabled()
+    local activeOnly = isActiveOnly()
     local ids = enabled and getConfiguredDebuffIDs() or {}
     local filterLearned = DB.Get("hud", "zoneAutoFilterLearned", true) == true
     local idx = TalentSpecs and TalentSpecs.BuildSpellIndex()
@@ -362,6 +624,7 @@ function TigerHUD.refreshTargetDebuffZone()
     end
 
     containerFrame.activeCount = #activeList
+    local usedActiveFlow = false
 
     -- Reposition and resize tiles OOC using dual-mode HUD dock spec
     if not Safe.inCombat() then
@@ -416,38 +679,31 @@ function TigerHUD.refreshTargetDebuffZone()
             containerFrame.handle:SetWidth(math.max(finalBoxW or 88, 88))
         end
         local tileStyle = spec.buttonStyle or (spec.flatSkin == true)
+        containerFrame._lastPositions = positions
+        containerFrame._lastSize = size
+        containerFrame._lastStyle = tileStyle
 
-        for i = 1, MAX_DEBUFFS do
-            local tile = containerFrame.tiles[i]
-            local id = activeList[i]
-            if id then
-                tile:SetSize(size, size)
-                tile:ClearAllPoints()
-                tile:SetPoint("BOTTOMLEFT", containerFrame, "BOTTOMLEFT", positions[i], 0)
-                local name, icon = ClassInfo.spellInfo(id)
+        if activeOnly and #activeList > 0 then
+            local unionAuraIDs = {}
+            for _, id in ipairs(activeList) do
+                local name = select(1, ClassInfo.spellInfo(id))
                 local auraIDs = TalentSpecs.GetAllAuraIDs(id, name, idx)
-                tile.spellID = id
-                tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                local native = ensureNativeSlot(tile, id, auraIDs)
-                applyDebuffTileSkin(tile, tileStyle)
-                if native then
-                    tile.nativeHost:Show()
-                    clearFallbackTime(tile)
-                    tile.icon:SetDesaturated(true)
-                    tile.icon:SetAlpha(0.78)
-                    setDebuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
-                    tile.status:SetText("")
-                    tile.wantMissingCue = true
-                    tile.missingLabel:SetText("补")
-                    tile.missingLabel:SetTextColor(1, 0.38, 0.24)
-                    local knownAct = hasHostileTarget() and (targetDebuffPresentFallback(id, name, auraIDs) == true) or false
-                    syncMissingLabel(tile, knownAct)
-                else
-                    if tile.nativeHost then tile.nativeHost:Hide() end
-                end
-                tile:Show()
-            else
+                for sid in pairs(auraIDs) do unionAuraIDs[sid] = true end
+            end
+            local flowAnchor = (align == "outward") and "BOTTOMRIGHT" or "BOTTOMLEFT"
+            local flowGrowX = (align == "outward") and -1 or 1
+            usedActiveFlow = ensureActiveFlowContainer(
+                flowAnchor, flowGrowX, finalBoxW or spec.width, size, gap or 4, #activeList, unionAuraIDs, tileStyle)
+        else
+            disableActiveFlowContainer()
+        end
+
+        if usedActiveFlow then
+            -- Tier 1 active-only native FlowLayout owns rendering cleanly with zero empty gaps
+            for i = 1, MAX_DEBUFFS do
+                local tile = containerFrame.tiles[i]
                 clearFallbackTime(tile)
+                if tile.nativeContainer then pcall(tile.nativeContainer.SetEnabled, tile.nativeContainer, false) end
                 if tile.nativeHost then tile.nativeHost:Hide() end
                 tile.wantMissingCue = false
                 if tile.missingBg then tile.missingBg:Hide() end
@@ -455,46 +711,181 @@ function TigerHUD.refreshTargetDebuffZone()
                 tile.spellID = nil
                 tile:Hide()
             end
+        else
+            for i = 1, MAX_DEBUFFS do
+                local tile = containerFrame.tiles[i]
+                local id = activeList[i]
+                if id then
+                    tile:SetSize(size, size)
+                    tile:ClearAllPoints()
+                    tile:SetPoint("BOTTOMLEFT", containerFrame, "BOTTOMLEFT", positions[i], 0)
+                    local name, icon = ClassInfo.spellInfo(id)
+                    local auraIDs = TalentSpecs.GetAllAuraIDs(id, name, idx)
+                    tile.spellID = id
+                    tile.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+                    local native = ensureNativeSlot(tile, id, auraIDs)
+                    applyDebuffTileSkin(tile, tileStyle)
+                    if native then
+                        if tile.nativeContainer then pcall(tile.nativeContainer.SetEnabled, tile.nativeContainer, true) end
+                        tile.nativeHost:Show()
+                        clearFallbackTime(tile)
+                        if activeOnly then
+                            -- Tier 2 active-only: invisible Layer 0 shell so ONLY Blizzard's active nativeFrame renders
+                            if tile.bg then tile.bg:Hide() end
+                            tile.icon:Hide()
+                            if tile.border then tile.border:Hide() end
+                            if tile.flatBorder then tile.flatBorder:Hide() end
+                            if tile.flatInner then tile.flatInner:Hide() end
+                            tile:EnableMouse(false)
+                            tile.status:SetText("")
+                            tile.wantMissingCue = false
+                            if tile.missingBg then tile.missingBg:Hide() end
+                            if tile.missingLabel then tile.missingLabel:SetText(""); tile.missingLabel:Hide() end
+                        else
+                            if tile.bg then tile.bg:Show() end
+                            tile.icon:Show()
+                            tile:EnableMouse(true)
+                            tile.icon:SetDesaturated(true)
+                            tile.icon:SetAlpha(0.78)
+                            setDebuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
+                            tile.status:SetText("")
+                            tile.wantMissingCue = true
+                            tile.missingLabel:SetText("补")
+                            tile.missingLabel:SetTextColor(1, 0.38, 0.24)
+                            local knownAct = hasHostileTarget() and (targetDebuffPresentFallback(id, name, auraIDs) == true) or false
+                            syncMissingLabel(tile, knownAct)
+                        end
+                        tile:Show()
+                    else
+                        if tile.nativeHost then tile.nativeHost:Hide() end
+                        if not activeOnly then
+                            if tile.bg then tile.bg:Show() end
+                            tile.icon:Show()
+                            tile:EnableMouse(true)
+                            tile:Show()
+                        end
+                    end
+                else
+                    clearFallbackTime(tile)
+                    if tile.nativeContainer then pcall(tile.nativeContainer.SetEnabled, tile.nativeContainer, false) end
+                    if tile.nativeHost then tile.nativeHost:Hide() end
+                    tile.wantMissingCue = false
+                    if tile.missingBg then tile.missingBg:Hide() end
+                    if tile.missingLabel then tile.missingLabel:SetText(""); tile.missingLabel:Hide() end
+                    tile.spellID = nil
+                    tile:Hide()
+                end
+            end
         end
+    else
+        usedActiveFlow = activeOnly and activeFlowReady and activeFlowHost and activeFlowHost:IsShown()
     end
 
     -- Fallback state refresh for tiles without native AuraContainer (or OOC / unit tests)
-    local hostile = hasHostileTarget()
-    for i = 1, #activeList do
-        local tile = containerFrame.tiles[i]
-        local id = activeList[i]
-        if tile and not tile.nativeReady and id then
-            local name = select(1, ClassInfo.spellInfo(id))
-            local auraIDs = TalentSpecs.GetAllAuraIDs(id, name, idx)
-            local state, aura
-            if hostile then
-                state, aura = targetDebuffPresentFallback(id, name, auraIDs)
-            end
-            clearFallbackTime(tile)
-            if state == true then
-                tile.icon:SetDesaturated(false)
-                tile.icon:SetAlpha(1)
-                if tile.buttonStyleID and tile.buttonStyleID ~= "bronze" and not tile.flatSkin then
-                    setDebuffTileAccent(tile, 1, 1, 1, 1)
-                else
-                    setDebuffTileAccent(tile, 0.95, 0.84, 0.56, 1)
+    if not usedActiveFlow then
+        local hostile = hasHostileTarget()
+        if activeOnly then
+            local positions = containerFrame._lastPositions or {}
+            local size = containerFrame._lastSize or MAX_SIZE
+            local tileStyle = containerFrame._lastStyle
+            local matched = {}
+            for i = 1, #activeList do
+                local tile = containerFrame.tiles[i]
+                local id = activeList[i]
+                if tile and not tile.nativeReady and id then
+                    local name, icon = ClassInfo.spellInfo(id)
+                    local auraIDs = TalentSpecs.GetAllAuraIDs(id, name, idx)
+                    local state, aura
+                    if hostile then
+                        state, aura = targetDebuffPresentFallback(id, name, auraIDs)
+                    end
+                    if state == true then
+                        matched[#matched + 1] = {id = id, icon = icon, aura = aura}
+                    end
                 end
-                local stacks = Safe.field(aura, "applications")
-                tile.status:SetText(Safe.finite(stacks) and stacks >= 1 and tostring(stacks) or "")
-                tile.status:SetTextColor(1, 0.95, 0.72)
-                tile.wantMissingCue = false
-                tile.missingLabel:SetText("")
-                syncMissingLabel(tile, true)
-                showFallbackTime(tile, aura)
-            else
-                tile.icon:SetDesaturated(true)
-                tile.icon:SetAlpha(0.78)
-                setDebuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
-                tile.status:SetText("")
-                tile.wantMissingCue = true
-                tile.missingLabel:SetText("补")
-                tile.missingLabel:SetTextColor(1, 0.38, 0.24)
-                syncMissingLabel(tile, false)
+            end
+            for i = 1, MAX_DEBUFFS do
+                local tile = containerFrame.tiles[i]
+                if tile and not tile.nativeReady then
+                    local m = matched[i]
+                    clearFallbackTime(tile)
+                    if m then
+                        tile.spellID = m.id
+                        if not Safe.inCombat() then
+                            tile:SetSize(size, size)
+                            tile:ClearAllPoints()
+                            tile:SetPoint("BOTTOMLEFT", containerFrame, "BOTTOMLEFT", positions[i] or ((i - 1) * (size + 4)), 0)
+                        end
+                        if tile.bg then tile.bg:Show() end
+                        tile.icon:SetTexture(m.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+                        tile.icon:SetDesaturated(false)
+                        tile.icon:SetAlpha(1)
+                        tile.icon:Show()
+                        tile:EnableMouse(true)
+                        if tileStyle ~= nil then applyDebuffTileSkin(tile, tileStyle) end
+                        if tile.buttonStyleID and tile.buttonStyleID ~= "bronze" and not tile.flatSkin then
+                            setDebuffTileAccent(tile, 1, 1, 1, 1)
+                        else
+                            setDebuffTileAccent(tile, 0.95, 0.84, 0.56, 1)
+                        end
+                        local stacks = Safe.field(m.aura, "applications")
+                        tile.status:SetText(Safe.finite(stacks) and stacks >= 1 and tostring(stacks) or "")
+                        tile.status:SetTextColor(1, 0.95, 0.72)
+                        tile.wantMissingCue = false
+                        tile.missingLabel:SetText("")
+                        syncMissingLabel(tile, true)
+                        showFallbackTime(tile, m.aura)
+                        tile:Show()
+                    else
+                        tile.spellID = nil
+                        tile.wantMissingCue = false
+                        if tile.missingBg then tile.missingBg:Hide() end
+                        if tile.missingLabel then tile.missingLabel:SetText(""); tile.missingLabel:Hide() end
+                        tile:Hide()
+                    end
+                end
+            end
+        else
+            for i = 1, #activeList do
+                local tile = containerFrame.tiles[i]
+                local id = activeList[i]
+                if tile and not tile.nativeReady and id then
+                    local name = select(1, ClassInfo.spellInfo(id))
+                    local auraIDs = TalentSpecs.GetAllAuraIDs(id, name, idx)
+                    local state, aura
+                    if hostile then
+                        state, aura = targetDebuffPresentFallback(id, name, auraIDs)
+                    end
+                    clearFallbackTime(tile)
+                    if tile.bg then tile.bg:Show() end
+                    tile.icon:Show()
+                    tile:EnableMouse(true)
+                    if state == true then
+                        tile.icon:SetDesaturated(false)
+                        tile.icon:SetAlpha(1)
+                        if tile.buttonStyleID and tile.buttonStyleID ~= "bronze" and not tile.flatSkin then
+                            setDebuffTileAccent(tile, 1, 1, 1, 1)
+                        else
+                            setDebuffTileAccent(tile, 0.95, 0.84, 0.56, 1)
+                        end
+                        local stacks = Safe.field(aura, "applications")
+                        tile.status:SetText(Safe.finite(stacks) and stacks >= 1 and tostring(stacks) or "")
+                        tile.status:SetTextColor(1, 0.95, 0.72)
+                        tile.wantMissingCue = false
+                        tile.missingLabel:SetText("")
+                        syncMissingLabel(tile, true)
+                        showFallbackTime(tile, aura)
+                    else
+                        tile.icon:SetDesaturated(true)
+                        tile.icon:SetAlpha(0.78)
+                        setDebuffTileAccent(tile, 0.95, 0.34, 0.22, 0.92)
+                        tile.status:SetText("")
+                        tile.wantMissingCue = true
+                        tile.missingLabel:SetText("补")
+                        tile.missingLabel:SetTextColor(1, 0.38, 0.24)
+                        syncMissingLabel(tile, false)
+                    end
+                end
             end
         end
     end
@@ -597,6 +988,27 @@ function TigerHUD.attachTargetDebuffZone(hud)
     handle:Hide()
     f.handle = handle
 
+    -- Subtle outline shown ONLY during LayoutEdit when zone2ActiveOnly hides missing placeholders
+    local editBox = CreateFrame("Frame", nil, f)
+    editBox:SetAllPoints(f)
+    editBox:EnableMouse(false)
+    local ebg = editBox:CreateTexture(nil, "BACKGROUND")
+    ebg:SetAllPoints()
+    ebg:SetColorTexture(0.14, 0.10, 0.06, 0.52)
+    local function eEdge(p1, p2, w, h)
+        local t = editBox:CreateTexture(nil, "BORDER")
+        t:SetColorTexture(0.92, 0.74, 0.30, 0.85)
+        t:SetPoint(p1); t:SetPoint(p2)
+        if w then t:SetWidth(w) end
+        if h then t:SetHeight(h) end
+    end
+    eEdge("TOPLEFT", "TOPRIGHT", nil, 1)
+    eEdge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
+    eEdge("TOPLEFT", "BOTTOMLEFT", 1, nil)
+    eEdge("TOPRIGHT", "BOTTOMRIGHT", 1, nil)
+    editBox:Hide()
+    f.editBox = editBox
+
     for i = 1, MAX_DEBUFFS do
         local tile = CreateFrame("Frame", nil, f)
         tile:SetSize(MAX_SIZE, MAX_SIZE)
@@ -642,6 +1054,7 @@ function TigerHUD.attachTargetDebuffZone(hud)
         local time = tile:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         time:SetPoint("BOTTOM", tile, "TOP", 0, 2)
         time:SetShadowColor(0, 0, 0, 1); time:SetShadowOffset(1, -1)
+        tile.bg = bg
         tile.icon, tile.border, tile.flatBorder, tile.flatInner = icon, border, flatBorder, flatInner
         tile.status, tile.missingBg, tile.missingLabel, tile.time = status, missingBg, missingLabel, time
         tile:Hide()
