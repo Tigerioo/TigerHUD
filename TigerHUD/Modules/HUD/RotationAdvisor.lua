@@ -1920,11 +1920,19 @@ local function applyBadgeScale(ctrl)
 end
 
 local function getDefaultBadgeOffsetY()
-    -- Sit cleanly above the center orb, clearing Warrior's 80x48 stance crest (+20px)
-    -- and optional top-anchored swing countdown text.
+    -- Sit cleanly above the center orb, clearing Warrior's 80x48 stance crest (+26px),
+    -- Rogue/Druid's arched combo jewel crown (+34px), and optional top-anchored swing countdown text.
     local yOff = 14
-    if Safe.playerClass() == "WARRIOR" and DB.Get("hud", "showClassPlugins", true) ~= false then
-        yOff = 26
+    if DB.Get("hud", "showClassPlugins", true) ~= false then
+        local cls = Safe.playerClass()
+        if cls == "WARRIOR" then
+            yOff = 26
+        elseif cls == "ROGUE" then
+            yOff = 34
+        elseif cls == "DRUID" then
+            local pt = Safe.call(UnitPowerType, "player")
+            if Safe.finite(pt) and pt == 3 then yOff = 34 end
+        end
     end
     if DB.Get("hud", "swingTimer", true) ~= false
         and DB.Get("hud", "swingShowTime", true) == true

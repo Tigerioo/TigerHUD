@@ -2370,6 +2370,83 @@ do
         check(hpErrCount == 0, "Zero runtime errors during readable & 16001 Secret Values HP hover tests (got " .. tostring(hpErrCount) .. ")")
     end
 
+    -- Redesigned Rogue ComboPoints v2 (arched jewel crown on center orb + beveled glowing monitor strip)
+    do
+        local curCP = 0
+        local cp = makeEnv({
+            class = "ROGUE",
+            talents = {15, 36, 0},
+            learned = {[1752]=true, [2098]=true},
+            spellNames = {[1752]="邪恶攻击", [2098]="刺骨"},
+            targetExists = true, targetEnemy = true, combo = 0,
+        })
+        cp.env.GetComboPoints = function() return curCP end
+        cp.env.GetMaxComboPoints = function() return 5 end
+        cp.fire("PLAYER_LOGIN")
+        cp.fire("PLAYER_ENTERING_WORLD")
+        cp.tick(0.30)
+
+        local fh = cp.env.TigerHUDFrame
+        local crown = fh.tftCombo
+        check(crown and crown:IsShown(), "Full Bronze Rogue combo crown is visible when targeting an enemy even at 0/5")
+        check(crown._parent == fh.primary, "Combo crown docks onto center orb (hud.primary), NOT occluded inside hud.target")
+        check(crown:GetFrameLevel() > fh.primary.fill:GetFrameLevel() + 5,
+            "Combo crown frame level sits strictly above orb fill and SwingTimerRing")
+
+        -- Verify 5-point stepped diadem sizing & horizontal clearance within the 118px gap between Zone 3 & Zone 4
+        local kids = crown._children
+        check(#kids == 5, "Combo crown renders 5 diamond gem sockets (got " .. #kids .. ")")
+        check(kids[3]._w == 26 and kids[2]._w == 23 and kids[1]._w == 21,
+            "Combo crown uses stepped diadem sizing (21 / 23 / 26 / 23 / 21)")
+        check(not kids[1].fill:IsShown() and not kids[1].glow:IsShown(),
+            "At 0/5 combo points, sockets remain visible while fills & glows stay hidden")
+        check(crown._scripts.OnUpdate == nil, "At 0/5 combo points, zero idle OnUpdate script is attached")
+
+        -- Gain points 0 -> 3: verify color ramp, pop animation attaches & cleanly stops after 0.25s
+        curCP = 3
+        cp.fire("UNIT_POWER_UPDATE", "player", "COMBO_POINTS")
+        check(kids[1].fill:IsShown() and kids[3].fill:IsShown() and not kids[4].fill:IsShown(),
+            "At 3/5 combo points, exactly gems 1..3 are lit")
+        check(kids[1].glow:IsShown() and kids[3].glow:IsShown() and not kids[4].glow:IsShown(),
+            "At 3/5 combo points, additive glows light only active gems 1..3")
+        check(type(crown._scripts.OnUpdate) == "function",
+            "Gaining combo points triggers brief pop animation OnUpdate")
+        cp.tick(0.30)
+        check(crown._scripts.OnUpdate == nil,
+            "Pop animation cleanly detaches OnUpdate back to nil once settled (<5 CP)")
+
+        -- Hit 5/5 max combo: all gems ignite crimson + breathing pulse activates
+        curCP = 5
+        cp.fire("UNIT_POWER_UPDATE", "player", "COMBO_POINTS")
+        check(kids[5].fill:IsShown() and kids[1].fill._vcolor[2] < 0.25 and kids[1].fill._vcolor[1] == 1.0,
+            "At 5/5 max combo, all gems ignite blazing finisher crimson")
+        check(type(crown._scripts.OnUpdate) == "function",
+            "At 5/5 max combo, breathing glow pulse OnUpdate is active")
+
+        -- Spend back to 0: pulse stops cleanly with zero leftover OnUpdate
+        curCP = 0
+        cp.fire("UNIT_POWER_UPDATE", "player", "COMBO_POINTS")
+        check(not kids[1].fill:IsShown() and crown._scripts.OnUpdate == nil,
+            "Spending 5 -> 0 combo points clears gems and detaches OnUpdate immediately")
+
+        -- Monitor-Only mode: beveled glowing strip + specular sheen + zero child leak
+        cp.addon.DB.SetHUDMode("monitorOnly")
+        curCP = 5
+        cp.fire("UNIT_POWER_UPDATE", "player", "COMBO_POINTS")
+        local mc = fh.compactCombo
+        check(mc and mc:IsShown() and not crown:IsShown(), "MonitorOnly mode shows compact combo strip and hides arched crown")
+        local seg1 = mc._children[1]
+        check(seg1 and seg1.fill:IsShown() and seg1.sheen:IsShown() and seg1.glow:IsShown(),
+            "MonitorOnly lit segments render fill, specular top sheen, and additive glow")
+        curCP = 0
+        cp.fire("UNIT_POWER_UPDATE", "player", "COMBO_POINTS")
+        check(mc._scripts.OnUpdate == nil and not seg1.sheen:IsShown() and not seg1.glow:IsShown(),
+            "MonitorOnly spending 5 -> 0 hides sheen/glow and detaches OnUpdate cleanly")
+
+        local _, cpErrCount = cp.addon.Safe.getErrors()
+        check(cpErrCount == 0, "Zero runtime errors during ComboPoints v2 crown & monitor strip tests")
+    end
+
     -- Static LuaJIT bytecode undefined-global gate across ALL addon files in TigerHUD.toc
     local okBC, bc = pcall(require, "jit.bc")
     if okBC and bc then
